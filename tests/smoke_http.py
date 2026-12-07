@@ -22,6 +22,7 @@ def request(path, data=None, method=None):
 with tempfile.TemporaryDirectory() as directory:
     env = os.environ.copy()
     env["AGENTFLOW_DATA_DIR"] = directory
+    env["AGENTFLOW_MODEL_API_KEY"] = ""  # exercise the documented local fallback
     proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "agentflow.app:app",
                              "--host", "127.0.0.1", "--port", "8767"],
                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -54,7 +55,23 @@ with tempfile.TemporaryDirectory() as directory:
         assert json.loads(request("/api/search?q=Budget")[1])[0]["document"] == "notes.txt"
         request("/api/documents/" + doc["id"], method="DELETE")
         assert json.loads(request("/api/search?q=Budget")[1]) == []
-        print("HTTP smoke: health, workbench, folder, upload, search and delete OK")
+        task = json.loads(request("/api/tasks", {"goal": "What is the budget?",
+                                               "require_plan_approval": True})[1])
+        for _ in range(50):
+            detail = json.loads(request("/api/tasks/" + task["id"])[1])
+            if detail["status"] == "waiting_approval":
+                break
+            time.sleep(0.1)
+        assert detail["status"] == "waiting_approval", detail
+        request("/api/tasks/" + task["id"] + "/approve-plan", {})
+        for _ in range(50):
+            detail = json.loads(request("/api/tasks/" + task["id"])[1])
+            if detail["status"] == "completed":
+                break
+            time.sleep(0.1)
+        assert detail["status"] == "completed", detail
+        assert "没有足够证据" in detail["result"]
+        print("HTTP smoke: workbench, files, approval, trace and fallback OK")
     finally:
         proc.terminate()
         proc.wait(timeout=5)

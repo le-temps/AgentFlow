@@ -35,6 +35,16 @@ class FolderInput(BaseModel):
 
 class Goal(BaseModel):
     goal: str
+    require_plan_approval: bool = False
+
+
+class PlanDecision(BaseModel):
+    plan: list[str] | None = None
+
+
+class RerouteInput(BaseModel):
+    plan: list[str]
+    reason: str = "User changed the plan"
 
 
 @app.get("/")
@@ -127,7 +137,7 @@ def tasks():
 
 @app.post("/api/tasks")
 def create_task(data: Goal):
-    return {"id": engine.create(data.goal)}
+    return {"id": engine.create(data.goal, data.require_plan_approval)}
 
 
 @app.get("/api/tasks/{task_id}")
@@ -173,6 +183,24 @@ def resume(task_id: str):
     return {"ok": True}
 
 
+@app.post("/api/tasks/{task_id}/approve-plan")
+def approve_plan(task_id: str, data: PlanDecision):
+    try:
+        engine.approve_plan(task_id, data.plan)
+        return {"ok": True}
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/tasks/{task_id}/reroute")
+def reroute(task_id: str, data: RerouteInput):
+    try:
+        engine.reroute(task_id, data.plan, data.reason)
+        return {"ok": True}
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @app.post("/api/tasks/{task_id}/messages")
 def message(task_id: str, data: Goal):
     item = store.task(task_id)
@@ -182,6 +210,7 @@ def message(task_id: str, data: Goal):
         raise HTTPException(409, "Wait for the current turn to finish")
     store.run("INSERT INTO messages(id,task_id,role,body) VALUES(?,?,'user',?)",
               (store.new_id(), task_id, data.goal))
-    store.run("UPDATE tasks SET goal=?,plan='[]',cursor=0,result='' WHERE id=?", (data.goal, task_id))
+    store.run("UPDATE tasks SET goal=?,plan='[]',cursor=0,result='',plan_approved=0 WHERE id=?",
+              (data.goal, task_id))
     engine.resume(task_id)
     return {"ok": True}

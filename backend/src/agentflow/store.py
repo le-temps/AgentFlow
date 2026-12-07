@@ -44,7 +44,10 @@ def init():
         CREATE TABLE IF NOT EXISTS tasks (
           id TEXT PRIMARY KEY, goal TEXT NOT NULL, status TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '[]',
           result TEXT NOT NULL DEFAULT '', cursor INTEGER NOT NULL DEFAULT 0,
-          cancel_requested INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+          cancel_requested INTEGER NOT NULL DEFAULT 0,
+          plan_approval_required INTEGER NOT NULL DEFAULT 0,
+          plan_approved INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS messages (
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
           role TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -52,6 +55,11 @@ def init():
           id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
           kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         """)
+        # Existing P0 databases must remain readable after adding the approval fields.
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(tasks)")}
+        for name in ("plan_approval_required", "plan_approved"):
+            if name not in columns:
+                c.execute(f"ALTER TABLE tasks ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
 
 
 def new_id():

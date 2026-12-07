@@ -1,0 +1,388 @@
+{
+  "mode": "mock",
+  "measurement": "pipeline_contract_only",
+  "cases": 20,
+  "passed": 20,
+  "results": [
+    {
+      "id": "T01",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.714,
+      "event_count": 20,
+      "status": "completed",
+      "result": "[atlas-budget.txt, text, char 1] Atlas project budget is 100 yuan.",
+      "mode": "mock"
+    },
+    {
+      "id": "T02",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.656,
+      "event_count": 20,
+      "status": "completed",
+      "result": "[boreal-deadline.txt, text, char 1] Boreal project deadline is 2026-12-20.",
+      "mode": "mock"
+    },
+    {
+      "id": "T03",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.666,
+      "event_count": 20,
+      "status": "completed",
+      "result": "[cedar-owner.txt, text, char 1] Cedar project owner is Mei Chen.",
+      "mode": "mock"
+    },
+    {
+      "id": "T04",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.68,
+      "event_count": 20,
+      "status": "completed",
+      "result": "[delta-launch.txt, text, char 1] Delta project launch city is Shenzhen.",
+      "mode": "mock"
+    },
+    {
+      "id": "T05",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.658,
+      "event_count": 20,
+      "status": "completed",
+      "result": "[echo-sla.txt, text, char 1] Echo project target uptime is 99.9 percent.",
+      "mode": "mock"
+    },
+    {
+      "id": "T06",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.686,
+      "event_count": 20,
+      "status": "completed",
+      "result": "[falcon-pilot.txt, text, char 1] Falcon project pilot size is 42 users.",
+      "mode": "mock"
+    },
+    {
+      "id": "T07",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.689,
+      "event_count": 20,
+      "status": "completed",
+      "result": "[grove-policy.txt, text, char 1] Grove project data retention period is 30 days.",
+      "mode": "mock"
+    },
+    {
+      "id": "T08",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.942,
+      "event_count": 20,
+      "status": "completed",
+      "result": "[harbor-license.txt, text, char 1] Harbor project license is Apache-2.0.",
+      "mode": "mock"
+    },
+    {
+      "id": "T09",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.682,
+      "event_count": 20,
+      "status": "completed",
+      "result": "[iris-review.txt, text, char 1] Iris project review cadence is weekly.",
+      "mode": "mock"
+    },
+    {
+      "id": "T10",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.667,
+      "event_count": 20,
+      "status": "completed",
+      "result": "[jade-stack.txt, text, char 1] Jade project database is SQLite.",
+      "mode": "mock"
+    },
+    {
+      "id": "T11",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.734,
+      "event_count": 21,
+      "status": "completed",
+      "result": "[kite-budget.txt, text, char 1] Kite project budget is 250 yuan.\n[kite-deadline.txt, text, char 1] Kite project deadline is 2027-01-15.",
+      "mode": "mock"
+    },
+    {
+      "id": "T12",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.683,
+      "event_count": 21,
+      "status": "completed",
+      "result": "[lake-owner.txt, text, char 1] Lake project owner is Arun Patel.\n[lake-location.txt, text, char 1] Lake project location is Hangzhou.",
+      "mode": "mock"
+    },
+    {
+      "id": "T13",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.728,
+      "event_count": 21,
+      "status": "completed",
+      "result": "[maple-target.txt, text, char 1] Maple project target is 80 points.\n[maple-baseline.txt, text, char 1] Maple project baseline is 55 points.",
+      "mode": "mock"
+    },
+    {
+      "id": "T14",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.991,
+      "event_count": 21,
+      "status": "completed",
+      "result": "[north-risk.txt, text, char 1] North project risk is vendor delay.\n[north-mitigation.txt, text, char 1] North project mitigation is a backup supplier.",
+      "mode": "mock"
+    },
+    {
+      "id": "T15",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.707,
+      "event_count": 21,
+      "status": "completed",
+      "result": "[olive-api.txt, text, char 1] Olive project API uses FastAPI.\n[olive-storage.txt, text, char 1] Olive project storage uses PostgreSQL.",
+      "mode": "mock"
+    },
+    {
+      "id": "T16",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.699,
+      "event_count": 21,
+      "status": "completed",
+      "result": "[pine-launch.txt, text, char 1] Pine project launch month is March 2027.\n[pine-audience.txt, text, char 1] Pine project audience is students.",
+      "mode": "mock"
+    },
+    {
+      "id": "T17",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.69,
+      "event_count": 21,
+      "status": "completed",
+      "result": "[quartz-cost.txt, text, char 1] Quartz project cost cap is 500 yuan.\n[quartz-alert.txt, text, char 1] Quartz project alert threshold is 400 yuan.",
+      "mode": "mock"
+    },
+    {
+      "id": "T18",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.683,
+      "event_count": 21,
+      "status": "completed",
+      "result": "[river-sample.txt, text, char 1] River project sample count is 120.\n[river-duration.txt, text, char 1] River project duration is 6 weeks.",
+      "mode": "mock"
+    },
+    {
+      "id": "T19",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 0.716,
+      "event_count": 21,
+      "status": "completed",
+      "result": "[stone-region.txt, text, char 1] Stone project deployment region is Singapore.\n[stone-language.txt, text, char 1] Stone project language is Python.",
+      "mode": "mock"
+    },
+    {
+      "id": "T20",
+      "pass": true,
+      "checks": {
+        "completed": true,
+        "answer_terms": true,
+        "source_recall": true,
+        "citation_coverage": true,
+        "citation_precision": true,
+        "plan_and_steps": true,
+        "agent_roles": true,
+        "no_degradation": true
+      },
+      "elapsed_seconds": 1.138,
+      "event_count": 21,
+      "status": "completed",
+      "result": "[willow-backup.txt, text, char 1] Willow project backup contact is Eva Wu.\n[willow-maintainer.txt, text, char 1] Willow project maintainer is Lin Zhou.",
+      "mode": "mock"
+    }
+  ]
+}
