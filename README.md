@@ -4,17 +4,19 @@
 
 ## 当前状态
 
-P0 工作台已实现：知识库与文件管理、PDF/DOCX/TXT 文本解析、可持久化检索、任务规划、三类执行 Agent、事件轨迹、暂停恢复、多轮任务和浏览器工作台。运行 Agent 任务需要 OpenAI 兼容的模型 API。云端执行环境和手机通知属于后续扩展。
+P0 工作台已实现：知识库与文件管理、PDF/DOCX/TXT 文本解析、可持久化检索、任务规划、三类执行 Agent、事件轨迹、暂停恢复、多轮任务和 React 工作台。运行 Agent 任务需要 OpenAI 兼容的模型 API。云端执行环境和手机通知属于后续扩展。
 
 ## 本地运行
 
-需要 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)。在仓库根目录执行：
+需要 Python 3.10+、Node.js 20.19+ 或 22.12+、npm 和 [uv](https://docs.astral.sh/uv/)。在仓库根目录执行：
 
 ```powershell
-uv run python -m agentflow
+uv run python scripts/start.py
 ```
 
-打开 `http://127.0.0.1:8000/` 使用工作台，或打开 `/docs` 查看 API 文档。首次运行时，uv 会创建虚拟环境并安装依赖。运行任务前设置 `AGENTFLOW_MODEL_API_KEY`；如使用兼容服务，再设置 `AGENTFLOW_MODEL_BASE_URL` 和 `AGENTFLOW_MODEL_NAME`。密钥只走环境变量，不写入仓库。
+启动脚本安装并构建前端，然后在 `http://127.0.0.1:8000/` 提供工作台；`/docs` 是 API 文档。首次运行时，uv 会创建虚拟环境并安装 Python 依赖。运行任务前设置 `AGENTFLOW_MODEL_API_KEY`；如使用兼容服务，再设置 `AGENTFLOW_MODEL_BASE_URL` 和 `AGENTFLOW_MODEL_NAME`。密钥只走环境变量，不写入仓库。
+
+前后端代码分别位于 `backend/` 和 `frontend/`，使用同一个 Git 仓库。开发前端时先运行 `uv run python -m agentflow`，再进入 `frontend/` 运行 `npm run dev`；Vite 将 `/api` 代理到后端。提交前运行 `npm run build`。生产式本地启动由 Python 提供构建后的静态文件。
 
 ## 实现说明
 

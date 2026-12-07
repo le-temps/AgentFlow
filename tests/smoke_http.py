@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,10 @@ with tempfile.TemporaryDirectory() as directory:
         else:
             raise RuntimeError("Server did not start")
         assert status == 200 and json.loads(body) == {"status": "ok"}
-        assert request("/")[0] == 200
+        page_status, page = request("/")
+        assert page_status == 200
+        asset = re.search(rb'src="(/assets/[^"]+\.js)"', page)
+        assert asset and request(asset.group(1).decode())[0] == 200
         folder = json.loads(request("/api/folders", {"name": "案例"})[1])
         assert folder["id"]
         assert len(json.loads(request("/api/folders")[1])) == 1

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from agentflow import engine, knowledge, store
@@ -18,7 +19,9 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="AgentFlow", version="0.1.0", lifespan=lifespan)
-WEB = Path(__file__).parent / "web"
+WEB = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+if (WEB / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")
 
 
 class Name(BaseModel):
@@ -36,17 +39,9 @@ class Goal(BaseModel):
 
 @app.get("/")
 def index():
+    if not (WEB / "index.html").exists():
+        raise HTTPException(503, "Frontend not built. Run scripts/start.py")
     return FileResponse(WEB / "index.html")
-
-
-@app.get("/app.js")
-def script():
-    return FileResponse(WEB / "app.js")
-
-
-@app.get("/style.css")
-def style():
-    return FileResponse(WEB / "style.css")
 
 
 @app.get("/api/health")
