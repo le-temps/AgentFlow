@@ -1,21 +1,73 @@
 """Document parsing, chunking, and local full-text retrieval."""
 
 import io
+import json
+import os
 import re
+import tempfile
+from functools import lru_cache
+from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile
-from pathlib import Path
 
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 from agentflow import store
+
+
+@lru_cache(maxsize=1)
+def _ocr_pipeline():
+    if os.name == "nt":
+        os.environ.setdefault("FLAGS_use_mkldnn", "0")
+        os.environ.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "0")
+    try:
+        from paddleocr import PaddleOCR
+    except ImportError as exc:
+        raise RuntimeError("扫描版 PDF 需要 PaddleOCR：运行 uv sync --extra ocr") from exc
+    return PaddleOCR(
+        text_detection_model_name="PP-OCRv5_mobile_det",
+        text_recognition_model_name="PP-OCRv5_mobile_rec",
+        use_doc_orientation_classify=False,
+        use_doc_unwarping=False,
+        use_textline_orientation=False,
+    )
+
+
+def _ocr_page(page):
+    """Recognize one PDF page while retaining its original page number."""
+    with tempfile.TemporaryDirectory() as directory:
+        pdf_path = Path(directory) / "page.pdf"
+        result_path = Path(directory) / "result.json"
+        writer = PdfWriter()
+        writer.add_page(page)
+        with pdf_path.open("wb") as stream:
+            writer.write(stream)
+        lines = []
+        for result in _ocr_pipeline().predict(str(pdf_path)):
+            result.save_to_json(str(result_path))
+            payload = json.loads(result_path.read_text(encoding="utf-8"))
+            lines.extend(payload.get("res", payload).get("rec_texts", []))
+        return "\n".join(line for line in lines if line.strip())
 
 
 def parse(name: str, content: bytes):
     suffix = Path(name).suffix.lower()
     if suffix == ".pdf":
-        return [(f"page {i + 1}", page.extract_text() or "")
-                for i, page in enumerate(PdfReader(io.BytesIO(content)).pages)]
+        parts = []
+        for i, page in enumerate(PdfReader(io.BytesIO(content)).pages):
+            text = page.extract_text() or ""
+            if len(text.strip()) < 30:
+                try:
+                    recognized = _ocr_page(page)
+                except RuntimeError:
+                    if not text.strip():
+                        raise
+                else:
+                    if recognized.strip():
+                        parts.append((f"page {i + 1} (OCR)", recognized))
+                        continue
+            parts.append((f"page {i + 1}", text))
+        return parts
     if suffix == ".docx":
         with ZipFile(io.BytesIO(content)) as archive:
             root = ElementTree.fromstring(archive.read("word/document.xml"))

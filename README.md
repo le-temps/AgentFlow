@@ -23,14 +23,23 @@ uv run python scripts/start.py
 - Planner 用模型生成步骤；Researcher 从已上传文件检索带位置的片段；Writer 生成结果；Reviewer 检查依据并可触发一次补查和重写。
 - SQLite 保存文件、索引、任务、消息和事件。应用重启时，未完成任务标为暂停，可由用户恢复。文件删除会同步删除检索片段。
 - `/api/tasks/{id}/stream` 通过 SSE 推送计划、Agent 调用、引用与输出事件。工作台展示完整事件历史。
-- 本地检索使用 SQLite FTS5，中文查询会回退到字符匹配。它是词法检索，暂未加入向量语义检索或扫描件 OCR。
+- 本地检索使用 SQLite FTS5，中文查询会回退到字符匹配。它是词法检索，暂未加入向量语义检索。扫描版 PDF 可选用 PaddleOCR 识别，保留原始页码；普通文本 PDF 直接提取文字。
 - 暂停在步骤边界生效；正在进行的模型请求不会被强制中断。模型调用失败时，任务进入失败状态并保留事件，可在修复配置后重试。
 
 ## 验证
 
+扫描件识别需要额外安装 OCR 依赖，首次运行会下载 PaddleOCR 模型：
+
+```powershell
+uv run --extra ocr python scripts/start.py
+```
+
+不使用 OCR 依赖时，纯扫描 PDF 上传会返回明确错误。评测方案见 [docs/evaluation-design.md](docs/evaluation-design.md)，跨产品个人 Agent 架构见 [docs/personal-agent-architecture.md](docs/personal-agent-architecture.md)。
+
 ```powershell
 uv run python -m unittest discover -s tests -v
 uv run python tests/smoke_http.py
+uv run --extra ocr python tests/smoke_ocr.py
 ```
 
-第一个命令验证检索索引删除与多 Agent 执行轨迹；第二个命令启动服务并检查实际 HTTP 页面和知识库接口。模型连接需使用自己的 API 密钥进行现场验证。
+第一个命令验证检索索引删除、多 Agent 执行轨迹与 PDF 解析；第二个命令启动服务并检查实际 HTTP 页面和知识库接口；第三个命令用生成的扫描件运行真实 OCR 推理。模型连接需使用自己的 API 密钥进行现场验证。

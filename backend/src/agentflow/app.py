@@ -91,8 +91,8 @@ def documents():
 async def upload(file: UploadFile = File(...), folder_id: str | None = Form(None)):
     try:
         doc_id = knowledge.add_document(folder_id or None, file.filename or "", await file.read())
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(422, str(exc)) from exc
     return {"id": doc_id}
 
 
