@@ -8,20 +8,27 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from agentflow import engine, knowledge, store
+from agentflow import engine, knowledge, store, worker_jobs
 
 
 @asynccontextmanager
 async def lifespan(_app):
     store.init()
     store.run("UPDATE tasks SET status='paused' WHERE status='running'")
+    store.run("UPDATE worker_jobs SET status='interrupted',updated_at=CURRENT_TIMESTAMP "
+              "WHERE status IN ('queued','running')")
     yield
 
 
 app = FastAPI(title="AgentFlow", version="0.1.0", lifespan=lifespan)
+
 WEB = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 if (WEB / "assets").exists():
     app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")
+
+def _check_level(level: str) -> None:
+    if level not in knowledge.ACCESS_LEVELS:
+        raise HTTPException(422, f"Unknown access level: {level}")
 
 
 class Name(BaseModel):
@@ -36,6 +43,8 @@ class FolderInput(BaseModel):
 class Goal(BaseModel):
     goal: str
     require_plan_approval: bool = False
+    access_level: str = "public"
+    mode: str = "auto"
 
 
 class PlanDecision(BaseModel):
@@ -94,13 +103,16 @@ def delete_folder(folder_id: str):
 
 @app.get("/api/documents")
 def documents():
-    return store.rows("SELECT id,folder_id,name,created_at FROM documents ORDER BY created_at DESC")
+    return store.rows("SELECT id,folder_id,name,access_level,created_at FROM documents ORDER BY created_at DESC")
 
 
 @app.post("/api/documents")
-async def upload(file: UploadFile = File(...), folder_id: str | None = Form(None)):
+async def upload(file: UploadFile = File(...), folder_id: str | None = Form(None),
+                 access_level: str = Form("public")):
+    _check_level(access_level)
     try:
-        doc_id = knowledge.add_document(folder_id or None, file.filename or "", await file.read())
+        doc_id = knowledge.add_document(folder_id or None, file.filename or "", await file.read(),
+                                        access_level)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(422, str(exc)) from exc
     return {"id": doc_id}
@@ -116,6 +128,10 @@ def update_document(doc_id: str, data: dict):
         if data["folder_id"] and not store.one("SELECT id FROM folders WHERE id=?", (data["folder_id"],)):
             raise HTTPException(404, "Folder not found")
         store.run("UPDATE documents SET folder_id=? WHERE id=?", (data["folder_id"], doc_id))
+    if "access_level" in data:
+        level = str(data["access_level"])
+        _check_level(level)
+        store.run("UPDATE documents SET access_level=? WHERE id=?", (level, doc_id))
     return {"ok": True}
 
 
@@ -132,12 +148,15 @@ def search(q: str):
 
 @app.get("/api/tasks")
 def tasks():
-    return store.rows("SELECT id,goal,status,created_at FROM tasks ORDER BY created_at DESC")
+    return store.rows("SELECT id,goal,status,mode,route,created_at FROM tasks ORDER BY created_at DESC")
 
 
 @app.post("/api/tasks")
 def create_task(data: Goal):
-    return {"id": engine.create(data.goal, data.require_plan_approval)}
+    _check_level(data.access_level)
+    if data.mode not in {"auto", "agent", "chat", "task"}:
+        raise HTTPException(422, "Unknown mode")
+    return {"id": engine.create(data.goal, data.require_plan_approval, data.access_level, data.mode)}
 
 
 @app.get("/api/tasks/{task_id}")
@@ -151,6 +170,34 @@ def get_task(task_id: str):
 @app.get("/api/tasks/{task_id}/events")
 def events(task_id: str):
     return store.rows("SELECT * FROM events WHERE task_id=? ORDER BY id", (task_id,))
+
+
+@app.get("/api/tasks/{task_id}/workers")
+def workers(task_id: str):
+    if not store.one("SELECT id FROM tasks WHERE id=?", (task_id,)):
+        raise HTTPException(404)
+    return worker_jobs.list_for_task(task_id)
+
+
+@app.get("/api/tasks/{task_id}/approvals")
+def approvals(task_id: str):
+    if not store.one("SELECT id FROM tasks WHERE id=?", (task_id,)):
+        raise HTTPException(404)
+    return store.pending_approvals(task_id)
+
+
+@app.post("/api/tasks/{task_id}/approve-tool")
+def approve_tool(task_id: str, data: dict):
+    approval_id = data.get("approval_id")
+    decision = data.get("decision")
+    if not approval_id or decision not in {"approved", "denied"}:
+        raise HTTPException(422, "approval_id and decision ('approved'|'denied') are required")
+    record = store.one("SELECT id FROM approvals WHERE id=? AND task_id=?",
+                       (str(approval_id), task_id))
+    if not record:
+        raise HTTPException(404, "Approval not found")
+    store.decide_approval(str(approval_id), decision)
+    return {"ok": True}
 
 
 @app.get("/api/tasks/{task_id}/stream")
@@ -206,11 +253,9 @@ def message(task_id: str, data: Goal):
     item = store.task(task_id)
     if not item:
         raise HTTPException(404)
-    if item["status"] in {"queued", "running"}:
-        raise HTTPException(409, "Wait for the current turn to finish")
-    store.run("INSERT INTO messages(id,task_id,role,body) VALUES(?,?,'user',?)",
-              (store.new_id(), task_id, data.goal))
-    store.run("UPDATE tasks SET goal=?,plan='[]',cursor=0,result='',plan_approved=0 WHERE id=?",
-              (data.goal, task_id))
-    engine.resume(task_id)
-    return {"ok": True}
+    if data.mode not in {"auto", "agent", "chat", "task"}:
+        raise HTTPException(422, "Unknown mode")
+    try:
+        return engine.receive_message(task_id, data.goal, data.mode)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc

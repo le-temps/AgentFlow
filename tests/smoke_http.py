@@ -56,7 +56,8 @@ with tempfile.TemporaryDirectory() as directory:
         request("/api/documents/" + doc["id"], method="DELETE")
         assert json.loads(request("/api/search?q=Budget")[1]) == []
         task = json.loads(request("/api/tasks", {"goal": "What is the budget?",
-                                               "require_plan_approval": True})[1])
+                                               "mode": "task", "require_plan_approval": True})[1])
+        assert json.loads(request("/api/tasks/" + task["id"] + "/workers")[1]) == []
         for _ in range(50):
             detail = json.loads(request("/api/tasks/" + task["id"])[1])
             if detail["status"] == "waiting_approval":
@@ -73,5 +74,10 @@ with tempfile.TemporaryDirectory() as directory:
         assert "没有足够证据" in detail["result"]
         print("HTTP smoke: workbench, files, approval, trace and fallback OK")
     finally:
-        proc.terminate()
+        if os.name == "nt":
+            # The venv launcher can own a child Python process on Windows.
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            proc.terminate()
         proc.wait(timeout=5)

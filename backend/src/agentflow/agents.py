@@ -18,7 +18,7 @@ class AgentResponse:
     sources: list[dict[str, Any]] = field(default_factory=list)
 
 
-ROLES = frozenset({"planner", "researcher", "writer", "reviewer"})
+ROLES = frozenset({"router", "assistant", "planner", "researcher", "writer", "reviewer"})
 
 
 def invoke(request: AgentRequest, model_call: Callable, search_call: Callable,

@@ -14,6 +14,15 @@ from pypdf import PdfReader, PdfWriter
 
 from agentflow import store
 
+ACCESS_LEVELS = ["public", "internal", "confidential", "secret"]
+
+
+def allowed_levels(clearance):
+    """Levels a task with this clearance may read; unknown clearance fails closed."""
+    if clearance not in ACCESS_LEVELS:
+        clearance = "public"
+    return ACCESS_LEVELS[:ACCESS_LEVELS.index(clearance) + 1]
+
 
 @lru_cache(maxsize=1)
 def _ocr_pipeline():
@@ -80,15 +89,17 @@ def parse(name: str, content: bytes):
     raise ValueError("Only PDF, DOCX and TXT files are supported")
 
 
-def add_document(folder_id, name, content):
+def add_document(folder_id, name, content, access_level="public"):
+    if access_level not in ACCESS_LEVELS:
+        access_level = "public"
     parts = parse(name, content)
     body = "\n".join(text for _, text in parts)
     if not body.strip():
         raise ValueError("No extractable text found")
     doc_id = store.new_id()
     with store.db() as c:
-        c.execute("INSERT INTO documents(id,folder_id,name,body) VALUES(?,?,?,?)",
-                  (doc_id, folder_id, name, body))
+        c.execute("INSERT INTO documents(id,folder_id,name,body,access_level) VALUES(?,?,?,?,?)",
+                  (doc_id, folder_id, name, body, access_level))
         for location, text in parts:
             for offset in range(0, len(text), 800):
                 chunk = text[offset:offset + 1000].strip()
@@ -98,16 +109,19 @@ def add_document(folder_id, name, content):
     return doc_id
 
 
-def search(query, limit=5):
+def search(query, limit=5, clearance="public"):
     terms = re.findall(r"[\w\u4e00-\u9fff]+", query.lower())
     if not terms:
         return []
+    allowed = allowed_levels(clearance)
+    marks = ",".join("?" for _ in allowed)
     expression = " OR ".join(f'"{term}"' for term in terms[:12])
-    found = store.rows("""SELECT c.id,d.id AS document_id,d.name AS document,
+    found = store.rows(f"""SELECT c.id,d.id AS document_id,d.name AS document,
       c.location,c.body,bm25(chunk_search) AS rank
       FROM chunk_search JOIN chunks c ON c.rowid=chunk_search.rowid
       JOIN documents d ON d.id=c.document_id
-      WHERE chunk_search MATCH ? ORDER BY rank LIMIT ?""", (expression, limit))
+      WHERE chunk_search MATCH ? AND d.access_level IN ({marks})
+      ORDER BY rank LIMIT ?""", (expression, *allowed, limit))
     if found:
         return found
     # SQLite's default tokenizer treats a Chinese sentence as one token. Fall back
@@ -117,8 +131,9 @@ def search(query, limit=5):
     needles = list(dict.fromkeys(words + chinese))[:20]
     if not needles:
         return []
-    candidates = store.rows("""SELECT c.id,d.id AS document_id,d.name AS document,
-        c.location,c.body FROM chunks c JOIN documents d ON d.id=c.document_id""")
+    candidates = store.rows(f"""SELECT c.id,d.id AS document_id,d.name AS document,
+        c.location,c.body FROM chunks c JOIN documents d ON d.id=c.document_id
+        WHERE d.access_level IN ({marks})""", tuple(allowed))
     scored = []
     for item in candidates:
         lower = item["body"].lower()
