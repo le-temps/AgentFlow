@@ -1,0 +1,209 @@
+"""Windows desktop automation for the computer-use feature (foreground style).
+
+Plumbing only: screenshot via Pillow ImageGrab, mouse/keyboard via pywin32,
+clipboard paste via win32clipboard. This is FOREGROUND input (like pyautogui):
+it moves the real cursor and needs the target window focused. The background
+no-steal-cursor + accessibility-tree semantics of cua-driver are NOT provided.
+
+The caller (tools.py) gates every input tool behind ``effect="write"`` so each
+action requires user approval; this module only does the OS plumbing. Opt-in is
+enforced by the caller via AGENTFLOW_COMPUTER_USE.
+"""
+
+import re
+import time
+from pathlib import Path
+
+# Pywin32 / Pillow are imported lazily so this module is importable on non-Windows.
+try:
+    import win32api
+    import win32con
+    import win32clipboard
+    import win32gui
+    from PIL import ImageGrab
+    _WINDOWS = True
+except Exception:  # pragma: no cover - non-Windows fallback
+    _WINDOWS = False
+
+_SAFE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+_BLOCKED_COMBOS = {
+    ("ctrl", "alt", "delete"),  # ctrl+alt+del
+    ("win", "l"), ("cmd", "l"),  # lock screen
+    ("alt", "f4"),               # close app
+    ("ctrl", "shift", "escape"),  # task manager
+}
+
+_KEY_ALIASES = {
+    "enter": win32con.VK_RETURN, "return": win32con.VK_RETURN,
+    "escape": win32con.VK_ESCAPE, "esc": win32con.VK_ESCAPE,
+    "tab": win32con.VK_TAB, "space": win32con.VK_SPACE,
+    "backspace": win32con.VK_BACK, "delete": win32con.VK_DELETE,
+    "up": win32con.VK_UP, "down": win32con.VK_DOWN,
+    "left": win32con.VK_LEFT, "right": win32con.VK_RIGHT,
+    "home": win32con.VK_HOME, "end": win32con.VK_END,
+    "pageup": win32con.VK_PRIOR, "pagedown": win32con.VK_NEXT,
+    "ctrl": win32con.VK_CONTROL, "control": win32con.VK_CONTROL,
+    "alt": win32con.VK_MENU, "shift": win32con.VK_SHIFT,
+    "win": win32con.VK_LWIN, "cmd": win32con.VK_LWIN, "meta": win32con.VK_LWIN,
+}
+
+
+def enabled() -> bool:
+    return _WINDOWS
+
+
+def _screenshot_dir() -> Path:
+    from agentflow.infra import workspace
+    return workspace.ROOT / "data" / "screenshots"
+
+
+def screenshot() -> dict:
+    if not _WINDOWS:
+        raise RuntimeError("Computer use is only available on Windows")
+    img = ImageGrab.grab(all_screens=False)
+    _screenshot_dir().mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    path = _screenshot_dir() / f"screen-{stamp}.png"
+    img.save(path, "PNG")
+    return {"path": str(path), "width": img.width, "height": img.height,
+            "size_bytes": path.stat().st_size}
+
+
+def cursor_position() -> dict:
+    if not _WINDOWS:
+        raise RuntimeError("Computer use is only available on Windows")
+    x, y = win32gui.GetCursorPos()
+    return {"x": x, "y": y}
+
+
+def _mouse(flags: int, x: int, y: int) -> None:
+    win32api.SetCursorPos((int(x), int(y)))
+    win32api.mouse_event(flags, 0, 0, 0, 0)
+
+
+def _click_at(x: int, y: int, button: str, double: bool) -> dict:
+    if button not in {"left", "right", "middle"}:
+        raise ValueError("button must be left|right|middle")
+    down = {"left": win32con.MOUSEEVENTF_LEFTDOWN,
+            "right": win32con.MOUSEEVENTF_RIGHTDOWN,
+            "middle": win32con.MOUSEEVENTF_MIDDLEDOWN}[button]
+    up = {"left": win32con.MOUSEEVENTF_LEFTUP,
+          "right": win32con.MOUSEEVENTF_RIGHTUP,
+          "middle": win32con.MOUSEEVENTF_MIDDLEUP}[button]
+    _mouse(0, x, y)
+    for _ in range(2 if double else 1):
+        win32api.mouse_event(down, 0, 0, 0, 0)
+        win32api.mouse_event(up, 0, 0, 0, 0)
+    return {"x": x, "y": y, "button": button, "double": double}
+
+
+def move(x: int, y: int) -> dict:
+    _mouse(0, x, y)
+    return {"x": x, "y": y}
+
+
+def click(x: int, y: int, button: str = "left") -> dict:
+    return _click_at(x, y, button, double=False)
+
+
+def double_click(x: int, y: int) -> dict:
+    return _click_at(x, y, "left", double=True)
+
+
+def drag(x1: int, y1: int, x2: int, y2: int) -> dict:
+    win32api.SetCursorPos((int(x1), int(y1)))
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    win32api.SetCursorPos((int(x2), int(y2)))
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    return {"from": [x1, y1], "to": [x2, y2]}
+
+
+def scroll(clicks: int, x: int | None = None, y: int | None = None) -> dict:
+    if x is not None and y is not None:
+        win32api.SetCursorPos((int(x), int(y)))
+    delta = int(clicks) * 120
+    win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, delta, 0)
+    return {"clicks": clicks}
+
+
+def _vk(name: str) -> int:
+    n = name.strip().lower()
+    if n in _KEY_ALIASES:
+        return _KEY_ALIASES[n]
+    if n.startswith("f") and n[1:].isdigit() and 1 <= int(n[1:]) <= 24:
+        return win32con.VK_F1 + int(n[1:]) - 1
+    if len(n) == 1:
+        return ord(n.upper())
+    raise ValueError(f"Unknown key: {name}")
+
+
+def _tap(vk: int) -> None:
+    win32api.keybd_event(vk, 0, 0, 0)
+    win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP, 0)
+
+
+def press_key(keys: str) -> dict:
+    """Press a key or combo, e.g. 'enter', 'escape', 'ctrl+s', 'ctrl+shift+t'."""
+    parts = [p.strip().lower() for p in keys.split("+") if p.strip()]
+    if not parts:
+        raise ValueError("keys must name at least one key")
+    if tuple(sorted(parts)) in _BLOCKED_COMBOS or any(
+            set(p) <= set(parts) for p in _BLOCKED_COMBOS if len(p) <= len(parts)):
+        raise ValueError("This key combo is blocked for safety")
+    vks = [_vk(p) for p in parts]
+    for mod in vks[:-1]:
+        win32api.keybd_event(mod, 0, 0, 0)
+    _tap(vks[-1])
+    for mod in reversed(vks[:-1]):
+        win32api.keybd_event(mod, 0, win32con.KEYEVENTF_KEYUP, 0)
+    return {"keys": keys}
+
+
+def type_text(text: str) -> dict:
+    """Type text via clipboard + ctrl+v (reliable for Unicode / CJK)."""
+    if not text:
+        raise ValueError("text must not be empty")
+    win32clipboard.OpenClipboard()
+    try:
+        win32clipboard.EmptyClipboard()
+        win32clipboard.SetClipboardText(text, win32clipboard.CF_UNICODETEXT)
+    finally:
+        win32clipboard.CloseClipboard()
+    press_key("ctrl+v")
+    return {"typed": len(text)}
+
+
+def list_windows() -> list:
+    if not _WINDOWS:
+        raise RuntimeError("Computer use is only available on Windows")
+    result = []
+    def each(hwnd, _extra):
+        if not win32gui.IsWindowVisible(hwnd):
+            return
+        title = win32gui.GetWindowText(hwnd)
+        if title.strip():
+            result.append({"hwnd": hwnd, "title": title})
+    win32gui.EnumWindows(each, None)
+    return result
+
+
+def focus_window(title: str, raise_window: bool = True) -> dict:
+    if not _WINDOWS:
+        raise RuntimeError("Computer use is only available on Windows")
+    needle = title.lower()
+    match = None
+    def each(hwnd, _extra):
+        nonlocal match
+        if match:
+            return
+        if not win32gui.IsWindowVisible(hwnd):
+            return
+        if needle in win32gui.GetWindowText(hwnd).lower():
+            match = hwnd
+    win32gui.EnumWindows(each, None)
+    if not match:
+        raise ValueError(f"No visible window matches: {title}")
+    if raise_window:
+        win32gui.ShowWindow(match, win32con.SW_RESTORE)
+        win32gui.SetForegroundWindow(match)
+    return {"hwnd": match, "title": win32gui.GetWindowText(match)}

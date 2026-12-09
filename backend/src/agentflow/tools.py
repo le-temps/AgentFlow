@@ -473,10 +473,15 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
          "required": ["pattern"], "additionalProperties": False},
         lambda args: fs.glob(args["pattern"], root)))
     registry.register(python_harness.Tool(
-        "grep", "Search text files for a regular expression and return matching lines",
-        {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}},
+        "grep", "Search file contents with a ripgrep-compatible regex and return matches "
+        "grouped by file as 'Line N: preview'. Includes hidden and ignored files, excludes "
+        "VCS metadata. Use 'include' as one positive glob to filter files (e.g. '*.py').",
+        {"type": "object", "properties": {
+            "pattern": {"type": "string", "description": "ripgrep-compatible regular expression"},
+            "path": {"type": "string", "description": "Optional file or directory to search; defaults to the workspace root"},
+            "include": {"type": "string", "description": "Optional positive glob to filter filenames"}},
          "required": ["pattern"], "additionalProperties": False},
-        lambda args: fs.grep(args["pattern"], args.get("path", "."), root)))
+        lambda args: fs.grep_text(args["pattern"], args.get("path", "."), args.get("include"), root)))
     registry.register(python_harness.Tool(
         "run_command", "Run a shell command in the workspace (requires approval)",
         {"type": "object", "properties": {

@@ -76,7 +76,7 @@ async def _list_tools_async(server: dict):
         async with ClientSession(read, write) as session:
             await session.initialize()
             result = await session.list_tools()
-            return [(tool.name, tool.description or "", tool.inputSchema or {})
+            return [(tool.name, tool.description or "", tool.input_schema or {})
                     for tool in result.tools if _allowed(server, tool.name)]
 
 
@@ -86,8 +86,18 @@ async def _call_tool_async(server: dict, name: str, arguments: dict):
             await session.initialize()
             result = await session.call_tool(name, arguments)
             texts = [item.text for item in result.content if hasattr(item, "text")]
-            return {"text": "\n".join(texts),
-                    "isError": bool(getattr(result, "isError", False))}
+            images = [{"mimeType": getattr(item, "mimeType", "image/png"),
+                       "bytes": len(getattr(item, "data", "") or "")}
+                      for item in result.content
+                      if getattr(item, "type", None) == "image"]
+            payload = {"text": "\n".join(texts),
+                       "isError": bool(getattr(result, "is_error", False))}
+            if images:
+                # Image content (e.g. screenshots) is reported, not base64-dumped:
+                # the text-only model gateway can't see pixels; it can use the
+                # text-based get_window_state/list_apps tools instead.
+                payload["images"] = images
+            return payload
 
 
 def _call_tool(server, name, arguments):
