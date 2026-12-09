@@ -32,6 +32,14 @@ def emit(task_id, kind, **payload):
     store.event(task_id, kind, payload)
 
 
+def _record_usage(task_id, outcome):
+    """Best-effort experience-ledger write; never blocks or fails task completion."""
+    try:
+        store.record_skill_usage(task_id, outcome)
+    except Exception:
+        pass
+
+
 def source_excerpts(hits):
     if not hits:
         return "知识库中没有足够证据完成该任务。"
@@ -287,6 +295,7 @@ def _work(task_id):
         store.run("UPDATE tasks SET status='failed' WHERE id=?", (task_id,))
         emit(task_id, "failed", error=str(exc))
     finally:
+        queued = None
         with _lock:
             _running.discard(task_id)
             queued = store.consume_pending_messages(task_id)
@@ -294,6 +303,10 @@ def _work(task_id):
                 emit(task_id, "messages_accepted", count=queued)
                 _running.add(task_id)
                 threading.Thread(target=_work, args=(task_id,), daemon=True).start()
+        if not queued:
+            status = store.one("SELECT status FROM tasks WHERE id=?", (task_id,))
+            if status and status["status"] in {"completed", "failed"}:
+                _record_usage(task_id, status["status"])
 
 
 def _agent_turn(task_id, item):

@@ -1,0 +1,43 @@
+flowchart LR
+    subgraph User["用户"]
+        U1["对话: 帮我建个 skill"]
+        U2["审阅草稿 / 批准"]
+        U3["反馈 rating/comment"]
+    end
+
+    subgraph AgentFlow["AgentFlow 单进程（现有 + 新增）"]
+        Engine["engine._work / _agent_turn"]
+        Tools["personal_tools 工具注册表"]
+        SkillCat["skill_catalog 读侧 discover / read"]
+        Web["web_search / web_fetch"]
+        Ledger["skill_usage 台账"]
+        Approval["_approval_guard write 审批"]
+    end
+
+    subgraph New["新增"]
+        WriteSkill["write_skill 写草稿(惰性)"]
+        Activate["activate_skill 激活(审批)"]
+        Delete["delete_skill 删除(审批)"]
+        Evolver["evolver web 研究→草稿"]
+    end
+
+    subgraph Store["存储"]
+        Skills[".agents/skills/*/SKILL.md（激活集）"]
+        Drafts[".agents/skill-drafts/*.md（隔离草稿，不进 discover）"]
+        DB["SQLite: tasks / events / feedback / skill_usage"]
+    end
+
+    U1 --> Engine
+    Engine --> Evolver
+    Evolver --> Ledger
+    Evolver --> Web
+    Web -->|"低信任数据+来源"| Evolver
+    Evolver --> WriteSkill --> Drafts
+    Drafts -->|"预览"| U2
+    U2 --> Activate -->|"批准"| Skills
+    U2 --> Activate -->|"拒绝"| Drafts
+    Skills --> SkillCat --> Engine
+    Engine -->|"任务结束"| Ledger --> DB
+    U3 --> DB
+    Activate -.-> Approval
+    Delete -.-> Approval

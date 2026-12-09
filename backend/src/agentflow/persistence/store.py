@@ -115,6 +115,16 @@ def init():
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
           rating TEXT, comment TEXT,
           created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS skill_usage (
+          task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+          skill_names TEXT NOT NULL DEFAULT '[]',
+          outcome TEXT NOT NULL,
+          degraded_reason TEXT NOT NULL DEFAULT '',
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS skill_reads (
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          skill_name TEXT NOT NULL,
+          PRIMARY KEY (task_id, skill_name));
         CREATE TABLE IF NOT EXISTS storage (
           key TEXT PRIMARY KEY, value TEXT NOT NULL,
           updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -388,6 +398,31 @@ def record_feedback(task_id, rating=None, comment=None):
 def list_feedback(task_id):
     return rows("SELECT id,rating,comment,created_at FROM feedback WHERE task_id=? "
                 "ORDER BY rowid", (task_id,))
+
+
+def record_skill_read(task_id, skill_name):
+    """Record that a task loaded a named skill (deduplicated per task)."""
+    run("INSERT OR IGNORE INTO skill_reads(task_id,skill_name) VALUES(?,?)",
+        (task_id, skill_name))
+
+
+def skill_names_read(task_id):
+    return [r["skill_name"] for r in rows(
+        "SELECT skill_name FROM skill_reads WHERE task_id=? ORDER BY skill_name", (task_id,))]
+
+
+def record_skill_usage(task_id, outcome, degraded_reason="", skill_names=None):
+    """Upsert the per-task experience ledger row (one row per task)."""
+    names = skill_names if skill_names is not None else skill_names_read(task_id)
+    run("INSERT INTO skill_usage(task_id,skill_names,outcome,degraded_reason,created_at) "
+        "VALUES(?,?,?,?,CURRENT_TIMESTAMP) "
+        "ON CONFLICT(task_id) DO UPDATE SET skill_names=excluded.skill_names, "
+        "outcome=excluded.outcome, degraded_reason=excluded.degraded_reason",
+        (task_id, json.dumps(names, ensure_ascii=False), outcome, degraded_reason or ""))
+
+
+def list_skill_usage(limit=100):
+    return rows("SELECT * FROM skill_usage ORDER BY created_at DESC LIMIT ?", (limit,))
 
 
 def storage_set(key, value):

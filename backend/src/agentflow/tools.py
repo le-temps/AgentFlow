@@ -131,11 +131,71 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
         {"type": "object", "properties": {}, "additionalProperties": False},
         lambda _args: [{"name": skill.name, "description": skill.description}
                        for skill in skill_catalog.discover_for_workspace(root)]))
+    def read_skill(args):
+        store.record_skill_read(task_id, args["name"])
+        return skill_catalog.read_for_workspace(args["name"], root)
+
     registry.register(python_harness.Tool(
         "read_skill", "Load the full instructions for a named workspace skill",
         {"type": "object", "properties": {"name": {"type": "string"}},
          "required": ["name"], "additionalProperties": False},
-        lambda args: skill_catalog.read_for_workspace(args["name"], root)))
+        read_skill))
+    registry.register(python_harness.Tool(
+        "write_skill", "Draft a new workspace skill (inert until activate_skill). "
+        "Name must be kebab-case, e.g. weekly-report.",
+        {"type": "object", "properties": {
+            "name": {"type": "string"},
+            "description": {"type": "string"},
+            "when_to_use": {"type": "string"},
+            "instructions": {"type": "string"}},
+         "required": ["name", "description", "instructions"], "additionalProperties": False},
+        lambda args: skill_catalog.write_draft(
+            args["name"], args["description"], args.get("when_to_use", ""),
+            args["instructions"], source="user", workspace_root=root)))
+    registry.register(python_harness.Tool(
+        "list_skill_drafts", "List pending skill drafts awaiting activation",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        lambda _args: skill_catalog.list_drafts(root)))
+    registry.register(python_harness.Tool(
+        "read_skill_draft", "Read a pending skill draft's full instructions",
+        {"type": "object", "properties": {"name": {"type": "string"}},
+         "required": ["name"], "additionalProperties": False},
+        lambda args: skill_catalog.read_draft(args["name"], root)))
+    registry.register(python_harness.Tool(
+        "activate_skill", "Promote a draft into the active skill set (requires approval; add-only, never overwrites)",
+        {"type": "object", "properties": {"name": {"type": "string"}},
+         "required": ["name"], "additionalProperties": False},
+        lambda args: skill_catalog.activate(args["name"], root), effect="write"))
+    registry.register(python_harness.Tool(
+        "discard_skill", "Delete a pending skill draft without activating it",
+        {"type": "object", "properties": {"name": {"type": "string"}},
+         "required": ["name"], "additionalProperties": False},
+        lambda args: skill_catalog.discard_draft(args["name"], root)))
+    registry.register(python_harness.Tool(
+        "delete_skill", "Archive an active workspace skill (requires approval)",
+        {"type": "object", "properties": {"name": {"type": "string"}},
+         "required": ["name"], "additionalProperties": False},
+        lambda args: skill_catalog.delete_skill(args["name"], root), effect="write"))
+
+    def evolve_skill(args):
+        topic = args["topic"]
+        usage = store.list_skill_usage(limit=30)
+        degraded = [u for u in usage if u.get("outcome") in ("failed", "degraded")]
+        try:
+            web_results = web.search([f"{topic} 最佳实践", f"{topic} best practice method"])
+        except Exception as exc:
+            web_results = f"(web research unavailable: {exc})"
+        return {"topic": topic,
+                "recent_usage": usage,
+                "degraded_or_failed": degraded,
+                "web_research": web_results}
+
+    registry.register(python_harness.Tool(
+        "evolve_skill", "Research a topic from the experience ledger and the web to prepare a new skill. "
+        "Returns evidence only; then call write_skill to draft and activate_skill to admit (add-only).",
+        {"type": "object", "properties": {"topic": {"type": "string"}},
+         "required": ["topic"], "additionalProperties": False},
+        evolve_skill))
     registry.register(python_harness.Tool(
         "delegate_agent", "Delegate one focused task to a registered worker and receive its result",
         {"type": "object", "properties": {
