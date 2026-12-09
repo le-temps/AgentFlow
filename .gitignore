@@ -12,6 +12,35 @@ data/
 dist/
 frontend/node_modules/
 frontend/dist/
+desktop/node_modules/
+desktop/dist/
 *.tsbuildinfo
 *.egg-info/
 .workbuddy/
+
+# Vendored DeepSeek Harness upstream (built locally, not tracked)
+vendor/
+
+# Local build / tooling artifacts
+.build-tmp/
+.tmp-build/
+.pnpm-store/
+.edge-visual-profile/
+.visual-data/
+.visual-desktop.png
+.visual-server.err
+.visual-server.out
+backend-run.err
+backend-run.log
+.python_harness.py.*/
+
+# Temp / pytest / staging directories
+pytest-of-*/
+agentflow-staged-*/
+tmp*/
+
+# Desktop runtime artifacts
+desktop/data/
+desktop/profile-diagnostic/
+desktop/desktop-run.err
+desktop/desktop-run.out

@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-P0 工作台已实现：知识库与文件管理、PDF/DOCX/TXT 文本解析、可持久化检索、任务规划、Planner/Researcher/Writer/Reviewer 四个角色、事件轨迹、暂停恢复、多轮任务和 React 工作台。P1 已加入计划确认与人工改道、模型故障降级、知识检索 MCP + Skill、20 条固定任务评测。配置 OpenAI 兼容模型 API 可评测实际模型；没有密钥时任务只交付本地原文证据。云端执行环境和手机通知属于后续扩展。
+个人 Agent 已支持普通对话和多轮追问：默认由 Router 将普通请求交给 AgentFlow 的 Python Harness，明确使用上传文件的任务继续走 Planner/Researcher/Writer/Reviewer 资料链，保留计划、引用、核查与事件轨迹。Python Harness 具备模型与工具调用循环、可注册工具和 Worker、只读工具权限边界及持久化事件轨迹；已注册知识检索、Skill 读取、Worker 列表、同步委派与后台委派。后台 Worker 由 `start_agent` 返回任务 ID，`get_agent` 查询状态和结果，SQLite 保存任务记录；进程重启时未完成的 Worker 标为中断。工具审批、后台完成后的主动汇报及其他 Coding Agent 接口仍需接入。
 
 ## 本地运行
 
@@ -14,14 +14,30 @@ P0 工作台已实现：知识库与文件管理、PDF/DOCX/TXT 文本解析、�
 uv run python scripts/start.py
 ```
 
-启动脚本安装并构建前端，然后在 `http://127.0.0.1:8000/` 提供工作台；`/docs` 是 API 文档。首次运行时，uv 会创建虚拟环境并安装 Python 依赖。运行任务前设置 `AGENTFLOW_MODEL_API_KEY`；如使用兼容服务，再设置 `AGENTFLOW_MODEL_BASE_URL` 和 `AGENTFLOW_MODEL_NAME`。密钥只走环境变量，不写入仓库。
+DSH 前端源码位于 `vendor/deepseek-harness/`，需要先按 [DSH 前端构建说明](docs/dsh-frontend-integration.md) 在本仓库编译。Python 服务默认托管该目录生成的 `apps/web/dist`，并在 DSH 侧栏提供 AgentFlow 工作台入口；`/docs` 是 API 文档。首次运行时，uv 会创建虚拟环境并安装 Python 依赖。运行任务前设置 `AGENTFLOW_MODEL_API_KEY`；如使用兼容服务，再设置 `AGENTFLOW_MODEL_BASE_URL` 和 `AGENTFLOW_MODEL_NAME`。使用 Responses API 时，设置 `AGENTFLOW_MODEL_API_STYLE=responses`。这些设置可放在根目录被 Git 忽略的 `.env` 文件中；环境变量优先。
 
 前后端代码分别位于 `backend/` 和 `frontend/`，使用同一个 Git 仓库。开发前端时先运行 `uv run python -m agentflow`，再进入 `frontend/` 运行 `npm run dev`；Vite 将 `/api` 代理到后端。提交前运行 `npm run build`。生产式本地启动由 Python 提供构建后的静态文件。
+
+在桌面窗口中运行同一个前端，在仓库中执行：
+
+```powershell
+cd desktop
+npm install
+npm start
+```
+
+`npm start` 会先编译 AgentFlow 自己的 React 前端，再启动 Electron 桌面窗口；Electron 检查或启动本地 Python API，并直接打开 `/desktop/`。桌面端不依赖 DSH 的 Web 页面或桌面宿主。知识库上传使用 Electron 原生文件选择器，经受限 IPC 交给本地 API。当前是开发运行方式，尚未制作安装包。
+
+桌面界面提供插件工具目录、工作区、自动化任务、对话与轨迹页。添加工作区时可通过桌面系统目录选择器选择本地文件夹，或手动输入已有目录的绝对路径；会话与文件工具使用所选目录。自动化任务可设置一次、每天或每周运行，应用开启期间由本地服务检查到期规则并创建新任务；关闭应用时不会在后台触发。回复使用 Markdown 排版，轨迹记录工具调用、输入输出及用时。写入文件和运行命令等操作会先请求用户批准。
+
+若 Electron 进程在窗口出现前退出，先运行 `npm ci` 重新安装锁定版本；安装时二进制下载受阻可按 [Electron 安装文档](https://www.electronjs.org/docs/latest/tutorial/installation) 设置 `ELECTRON_MIRROR`。若提示 8000 端口上的服务版本较旧，先关闭旧的 Python 服务再重新运行 `npm start`。
 
 ## 实现说明
 
 - Planner 用模型生成步骤；Researcher 从已上传文件检索带位置的片段；Writer 生成结果；Reviewer 检查依据并可触发一次补查和重写。四个角色通过统一的 `AgentRequest`/`AgentResponse` 契约调用。
+- 默认入口先由 Router 选择 `agent` 或 `knowledge`：问候无需规划；Python Harness 从 AgentFlow 消息记录恢复多轮会话，明确要求使用上传文件时进入资料链。显式 `chat` 模式仍使用原有的直接对话。Python Harness 的步骤、工具调用与 Worker 结果进入任务轨迹。工作区 `.agents/skills` 的目录摘要进入提示词，正文通过 `read_skill` 按需读取。当前具备只读知识检索和同步/后台 Worker 委派；日历、邮件与外部 Coding Agent 接口尚未接入。后台任务也可通过 `/api/tasks/{id}/workers` 查看。
 - SQLite 保存文件、索引、任务、消息和事件。应用重启时，未完成任务标为暂停，可由用户恢复。文件删除会同步删除检索片段。
+- 文档可标记访问级别（公开/内部/机密/绝密），任务带可读上限；检索在 SQL 层过滤，默认任务只能读公开文档，机密及以上需在创建任务时显式提升级别。知识检索 MCP 默认也只返回公开文档。
 - `/api/tasks/{id}/stream` 通过 SSE 推送计划、Agent 调用、引用与输出事件。工作台展示完整事件历史。
 - 本地检索使用 SQLite FTS5，中文查询会回退到字符匹配。它是词法检索，暂未加入向量语义检索。扫描版 PDF 可选用 PaddleOCR 识别，保留原始页码；普通文本 PDF 直接提取文字。
 - 可在创建任务时要求先确认计划；前端可修改计划、暂停、恢复和续接任务。草稿与进度通过 SSE 流式呈现。

@@ -1,0 +1,33 @@
+"""MCP client tests (config parsing + empty/skip behavior)."""
+
+import os
+from unittest.mock import patch
+
+from agentflow import mcp_client
+
+
+def test_servers_from_env_empty():
+    with patch.dict(os.environ, {}, clear=True):
+        assert mcp_client._servers_from_env() == []
+
+
+def test_servers_from_env_parses_json():
+    with patch.dict(os.environ, {
+        "AGENTFLOW_MCP_SERVERS": '[{"name":"srv","command":"python","args":["-m","x"]}]',
+    }):
+        assert mcp_client._servers_from_env() == [
+            {"name": "srv", "command": "python", "args": ["-m", "x"]}]
+
+
+def test_load_tools_empty_without_servers():
+    mcp_client.load_tools.cache_clear()
+    with patch.dict(os.environ, {}, clear=True):
+        assert mcp_client.load_tools() == []
+
+
+def test_load_tools_skips_unavailable_server():
+    mcp_client.load_tools.cache_clear()
+    with patch.dict(os.environ, {
+        "AGENTFLOW_MCP_SERVERS": '[{"name":"bad","command":"nonexistent-cmd-xyz","args":[]}]',
+    }):
+        assert mcp_client.load_tools() == []

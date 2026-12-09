@@ -4,9 +4,11 @@ import tempfile
 import threading
 import time
 import unittest
+import json
 from pathlib import Path
+from unittest.mock import patch
 
-from agentflow import store, worker_jobs
+from agentflow import engine, store, worker_jobs
 from agentflow.python_harness import AgentRegistry
 
 
@@ -41,6 +43,68 @@ class WorkerJobsTest(unittest.TestCase):
         self.assertIn("worker_completed", [kind for kind, _ in events])
         with self.assertRaises(ValueError):
             worker_jobs.get("other-task", job_id)
+
+    def test_worker_completion_wakes_personal_agent_without_fake_user_message(self):
+        released = threading.Event()
+        turns = []
+
+        def answer(messages, registry, _emit, **_kwargs):
+            turns.append(messages)
+            if len(turns) == 1:
+                registry.execute("start_agent", json.dumps({"agent": "general", "task": "calculate"}))
+                return "任务已派发"
+            worker_message = next(m for m in messages if m["role"] == "worker")
+            self.assertEqual(json.loads(worker_message["body"])["result"], "4")
+            released.set()
+            return "Worker 计算结果是 4"
+
+        with patch.object(engine.python_harness, "run_turn", side_effect=answer), patch.object(
+                engine, "model", return_value="4"):
+            task_id = engine.create("帮我算一下", mode="agent")
+            self.assertTrue(released.wait(5))
+            for _ in range(250):
+                with engine._lock:
+                    finished = task_id not in engine._running
+                if store.task(task_id)["result"] == "Worker 计算结果是 4" and finished:
+                    break
+                time.sleep(0.02)
+            self.assertTrue(finished)
+        item = store.task(task_id)
+        self.assertEqual(item["result"], "Worker 计算结果是 4")
+        self.assertEqual([m["role"] for m in item["messages"]],
+                         ["user", "assistant", "worker", "assistant"])
+        self.assertEqual(len(turns), 2)
+
+    def test_cancel_marks_running_job_cancelled(self):
+        release = threading.Event()
+        agents = AgentRegistry()
+        agents.register("test", "A test worker", lambda prompt: (release.wait(5), "done")[1])
+        events = []
+        job_id = worker_jobs.start("parent", agents, "test", "hello",
+                                   lambda kind, **payload: events.append((kind, payload)))
+        for _ in range(100):
+            if worker_jobs.get("parent", job_id)["status"] == "running":
+                break
+            time.sleep(0.02)
+        worker_jobs.cancel("parent", job_id)
+        release.set()
+        for _ in range(100):
+            if worker_jobs.get("parent", job_id)["status"] == "cancelled":
+                break
+            time.sleep(0.02)
+        self.assertEqual(worker_jobs.get("parent", job_id)["status"], "cancelled")
+        self.assertIn("worker_cancelled", [kind for kind, _ in events])
+
+    def test_timeout_marks_job_timed_out(self):
+        agents = AgentRegistry()
+        agents.register("test", "A test worker", lambda prompt: (time.sleep(1.5), "done")[1])
+        job_id = worker_jobs.start("parent", agents, "test", "hello",
+                                   lambda kind, **payload: None, timeout_seconds=1)
+        for _ in range(200):
+            if worker_jobs.get("parent", job_id)["status"] in {"completed", "timed_out", "failed"}:
+                break
+            time.sleep(0.02)
+        self.assertEqual(worker_jobs.get("parent", job_id)["status"], "timed_out")
 
 
 if __name__ == "__main__":

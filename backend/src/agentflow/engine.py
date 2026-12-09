@@ -8,10 +8,13 @@ import time
 import urllib.request
 from pathlib import Path
 
-from agentflow import agents, external_agents, harness, knowledge, python_harness, skill_catalog, store, worker_jobs
+from agentflow import time_context
+
+from agentflow import agents, context, document, external_agents, fs, goal, harness, knowledge, mcp_client, python_harness, sandbox, schedule, shell, skill_catalog, store, team, web, worker_jobs, workspace
 
 _running = set()
 _lock = threading.Lock()
+_dsh_worker_wakeup = None
 
 
 def _load_local_env():
@@ -22,24 +25,26 @@ def _load_local_env():
     for line in path.read_text(encoding="utf-8").splitlines():
         key, separator, value = line.partition("=")
         key = key.strip()
-        if separator and (key.startswith("AGENTFLOW_MODEL_") or key == "AGENTFLOW_EXTERNAL_AGENTS") and key not in os.environ:
+        if separator and (key.startswith("AGENTFLOW_MODEL_") or key in {"AGENTFLOW_EXTERNAL_AGENTS", "AGENTFLOW_TIMEZONE"}) and key not in os.environ:
             os.environ[key] = value.strip().strip('"').strip("'")
 
 
 _load_local_env()
 
 
-def model(prompt, on_delta=None):
+def model(prompt, on_delta=None, model_name=None):
     key = os.getenv("AGENTFLOW_MODEL_API_KEY")
     if not key:
         raise RuntimeError("Set AGENTFLOW_MODEL_API_KEY to run agent tasks")
     base = os.getenv("AGENTFLOW_MODEL_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    name = os.getenv("AGENTFLOW_MODEL_NAME", "gpt-4o-mini")
+    name = model_name or os.getenv("AGENTFLOW_MODEL_NAME", "gpt-4o-mini")
     style = os.getenv("AGENTFLOW_MODEL_API_STYLE", "chat_completions")
     if style not in {"chat_completions", "responses"}:
         raise ValueError(f"Unsupported model API style: {style}")
-    payload = ({"model": name, "input": prompt, "stream": bool(on_delta)} if style == "responses"
-               else {"model": name, "messages": [{"role": "user", "content": prompt}],
+    clock = time_context.reminder(time_context.sample())
+    payload = ({"model": name, "instructions": clock, "input": prompt, "stream": bool(on_delta)} if style == "responses"
+               else {"model": name, "messages": [{"role": "system", "content": clock},
+                                                  {"role": "user", "content": prompt}],
                      "temperature": 0.2, "stream": bool(on_delta)})
     request = urllib.request.Request(
         base + ("/responses" if style == "responses" else "/chat/completions"),
@@ -92,10 +97,14 @@ def citation_refs(text):
 
 def invoke(task_id, role, input_text, on_delta=None, search=knowledge.search):
     started = time.perf_counter()
-    model_name = "local_fts" if role == "researcher" else os.getenv("AGENTFLOW_MODEL_NAME", "gpt-4o-mini")
+    task_model = store.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+    model_name = (task_model or {}).get("model_name") or os.getenv("AGENTFLOW_MODEL_NAME", "gpt-4o-mini")
+    if role == "researcher":
+        model_name = "local_fts"
     emit(task_id, "agent_call", agent=role, input=input_text, model=model_name)
     try:
-        response = agents.invoke(agents.AgentRequest(role=role, input=input_text), model,
+        response = agents.invoke(agents.AgentRequest(role=role, input=input_text),
+                                 lambda prompt, **kwargs: model(prompt, model_name=model_name, **kwargs),
                                  search, on_delta)
     except Exception as exc:
         emit(task_id, "agent_error", agent=role, error=str(exc),
@@ -106,12 +115,16 @@ def invoke(task_id, role, input_text, on_delta=None, search=knowledge.search):
     return response
 
 
-def create(goal, require_plan_approval=False, access_level="public", mode="task"):
+def create(goal, require_plan_approval=False, access_level="public", mode="task",
+           workspace_id="agentflow", model_name=None, permission_mode="ask"):
     if mode not in {"auto", "agent", "chat", "task"}:
         raise ValueError(f"Unsupported mode: {mode}")
+    if permission_mode not in {"read_only", "ask", "full"}:
+        raise ValueError(f"Unsupported permission mode: {permission_mode}")
     task_id = store.new_id()
-    store.run("INSERT INTO tasks(id,goal,status,plan_approval_required,access_level,mode) "
-              "VALUES(?,?,'queued',?,?,?)", (task_id, goal, int(require_plan_approval), access_level, mode))
+    store.run("INSERT INTO tasks(id,goal,status,plan_approval_required,access_level,mode,workspace_id,model_name,permission_mode) "
+              "VALUES(?,?,'queued',?,?,?,?,?,?)", (task_id, goal, int(require_plan_approval),
+                                                  access_level, mode, workspace_id, model_name, permission_mode))
     store.run("INSERT INTO messages(id,task_id,role,body) VALUES(?,?,'user',?)",
               (store.new_id(), task_id, goal))
     emit(task_id, "task_created", goal=goal)
@@ -127,12 +140,61 @@ def launch(task_id):
     threading.Thread(target=_work, args=(task_id,), daemon=True).start()
 
 
+def _worker_finished(task_id, job_id):
+    """Feed a finished background job back into its personal-agent conversation."""
+    dsh_wakeup = None
+    with _lock:
+        task = store.one("SELECT route,cancel_requested FROM tasks WHERE id=?", (task_id,))
+        if not task or task["route"] != "agent" or task["cancel_requested"]:
+            return
+        job = worker_jobs.get(task_id, job_id)
+        if job["status"] not in {"completed", "failed"}:
+            return
+        body = json.dumps({"job_id": job_id, "agent": job["agent"],
+                           "status": job["status"], "result": job["result"],
+                           "error": job["error"]}, ensure_ascii=False)
+        message_id = store.new_id()
+        if store.one("SELECT id FROM dsh_sessions WHERE id=?", (task_id,)):
+            store.run("INSERT INTO messages(id,task_id,role,body) VALUES(?,?,'worker',?)",
+                      (message_id, task_id, body))
+            dsh_wakeup = _dsh_worker_wakeup
+        elif task_id in _running:
+            store.run("INSERT INTO pending_messages(id,task_id,body,mode,role) "
+                      "VALUES(?,?,?,'agent','worker')", (message_id, task_id, body))
+        else:
+            store.run("INSERT INTO messages(id,task_id,role,body) VALUES(?,?,'worker',?)",
+                      (message_id, task_id, body))
+            store.run("UPDATE tasks SET mode='agent',status='queued',result='' WHERE id=?", (task_id,))
+            _running.add(task_id)
+            threading.Thread(target=_work, args=(task_id,), daemon=True).start()
+    emit(task_id, "worker_result_delivered", job_id=job_id, message_id=message_id)
+    if dsh_wakeup is not None:
+        dsh_wakeup(task_id)
+
+
+def _context_messages(item):
+    """Keep durable history intact while sending only unsummarized turns to prompts."""
+    messages = item["messages"]
+    through = max(0, min(int(item.get("conversation_summary_through") or 0), len(messages)))
+    summary = item.get("conversation_summary") or ""
+    prefix = [{"role": "system", "body": "Earlier conversation summary: " + summary}] if summary else []
+    objective = _goal_context(item.get("id"))
+    if objective:
+        prefix.append({"role": "system", "body": objective})
+    return prefix + messages[through:]
+
+
+def _goal_context(task_id):
+    current = goal.get(task_id) if task_id else None
+    return "Current long-term objective: " + current["objective"] if current and current["phase"] == "active" else ""
+
+
 def _work(task_id):
     try:
         store.run("UPDATE tasks SET status='running' WHERE id=?", (task_id,))
         item = store.task(task_id)
         emit(task_id, "turn_started", message_count=len(item["messages"]))
-        decision = harness.decide(item.get("mode") or "task", item["messages"],
+        decision = harness.decide(item.get("mode") or "task", _context_messages(item),
                                   lambda prompt: invoke(task_id, "router", prompt).output)
         store.run("UPDATE tasks SET route=? WHERE id=?", (decision.route, task_id))
         emit(task_id, "route_selected", route=decision.route, reason=decision.reason)
@@ -146,7 +208,7 @@ def _work(task_id):
         search = lambda q: knowledge.search(q, clearance=item.get("access_level") or "public")
         plan = item["plan"]
         if not plan:
-            history = "\n".join(f'{m["role"]}: {m["body"]}' for m in item["messages"])
+            history = "\n".join(f'{m["role"]}: {m["body"]}' for m in _context_messages(item))
             try:
                 raw = invoke(task_id, "planner", "Return ONLY a JSON array of 2-4 actionable steps for this goal. "
                              f"Include research and a final deliverable. Conversation:\n{history}").output
@@ -187,7 +249,7 @@ def _work(task_id):
             store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
             emit(task_id, "paused", after_step=len(plan))
             return
-        history = "\n".join(f'{m["role"]}: {m["body"]}' for m in item["messages"])
+        history = "\n".join(f'{m["role"]}: {m["body"]}' for m in _context_messages(item))
         emit(task_id, "agent_started", agent="writer", input=item["goal"])
         try:
             draft = invoke(task_id, "writer", "Complete the goal. Cite supplied documents as [filename, location]. "
@@ -293,10 +355,42 @@ def _agent_turn(task_id, item):
         return
     emit(task_id, "agent_started", agent="personal_agent", input=item["goal"])
     registry = _personal_tools(task_id, item.get("access_level") or "public")
+    def cancelled():
+        row = store.one("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,))
+        return bool(row and row["cancel_requested"])
+    summary_through = max(0, min(int(item.get("conversation_summary_through") or 0), len(item["messages"])))
+    compacted_count = 0
+    def mark_compacted(count):
+        nonlocal compacted_count
+        compacted_count = count
+    def checkpoint(step, history):
+        store.save_turn_checkpoint(task_id, step, history)
+        store.run("UPDATE tasks SET turn_step=? WHERE id=?", (step, task_id))
+    store.clear_turn_checkpoint(task_id)
+    store.run("UPDATE tasks SET turn_step=0 WHERE id=?", (task_id,))
     try:
-        answer = python_harness.run_turn(item["messages"], registry,
-                                         lambda kind, **payload: emit(task_id, kind, **payload),
-                                         context=skill_catalog.prompt_catalog(skill_catalog.discover()))
+        context_text = context.build_context(workspace.path_for(item.get("workspace_id") or "agentflow"))
+        objective = _goal_context(task_id)
+        if objective:
+            context_text += "\n" + objective
+        core_memory = python_harness.render_core_memory(store.core_memory_get(task_id))
+        answer, summary = python_harness.run_turn_recovering(
+            item["messages"][summary_through:], registry,
+            lambda kind, **payload: emit(task_id, kind, **payload),
+            gateway=python_harness.OpenAIModelGateway(item.get("model_name")),
+            context=context_text,
+            is_cancelled=cancelled,
+            summary=item.get("conversation_summary") or "",
+            core_memory=core_memory, on_compacted=mark_compacted,
+            checkpoint=checkpoint)
+        next_through = summary_through + compacted_count
+        if summary != (item.get("conversation_summary") or "") or next_through != summary_through:
+            store.run("UPDATE tasks SET conversation_summary=?,conversation_summary_through=? WHERE id=?",
+                      (summary, next_through, task_id))
+    except python_harness.TurnCancelled:
+        store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
+        emit(task_id, "paused", reason="cancelled")
+        return
     except Exception as exc:
         emit(task_id, "agent_error", agent="personal_agent", error=str(exc))
         raise
@@ -306,6 +400,7 @@ def _agent_turn(task_id, item):
         return
     emit(task_id, "agent_completed", agent="personal_agent", output=answer)
     store.run("UPDATE tasks SET status='completed',result=? WHERE id=?", (answer, task_id))
+    store.clear_turn_checkpoint(task_id)
     store.run("INSERT INTO messages(id,task_id,role,body) VALUES(?,?,'assistant',?)",
               (store.new_id(), task_id, answer))
     emit(task_id, "completed", result=answer)
@@ -339,8 +434,17 @@ def _save_note(args):
 
 
 def _personal_tools(task_id, clearance):
-    registry = python_harness.ToolRegistry(approve=_approval_guard(task_id))
+    task_workspace = store.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+    permission_mode = task_workspace.get("permission_mode", "ask") if task_workspace else "ask"
+    if permission_mode == "read_only":
+        registry = python_harness.ToolRegistry()
+    elif permission_mode == "full":
+        registry = python_harness.ToolRegistry(allowed_effects=("read", "write"))
+    else:
+        registry = python_harness.ToolRegistry(approve=_approval_guard(task_id))
     workers = python_harness.AgentRegistry()
+    root = workspace.path_for(task_workspace["workspace_id"]) if task_workspace else workspace.ROOT
+    task_model_name = task_workspace.get("model_name") if task_workspace else None
 
     def search_documents(args):
         limit = max(1, min(args.get("limit", 5), 10))
@@ -365,10 +469,13 @@ def _personal_tools(task_id, clearance):
 
     workers.register("general", "A focused text worker for analysis, writing and planning",
                      lambda prompt: model("You are a focused subagent. Complete only the assigned task. "
-                                          "Report what you actually did and any uncertainty.\nTask: " + prompt))
+                                          "Report what you actually did and any uncertainty.\nTask: " + prompt,
+                                          model_name=task_model_name))
     workers.register("knowledge", "Search the uploaded document library with access controls",
                      lambda prompt: json.dumps(search_documents({"query": prompt, "limit": 5}),
                                                ensure_ascii=False))
+    from agentflow import digital_humans
+    digital_humans.register_profiles(workers, task_model_name, context.build_context(root))
     configured = external_agents.enabled_names()
     installed = external_agents.available()
     if "codex" in configured and "codex" in installed:
@@ -407,16 +514,38 @@ def _personal_tools(task_id, clearance):
     registry.register(python_harness.Tool(
         "start_agent", "Start a registered worker in the background and return its job ID immediately",
         {"type": "object", "properties": {
-            "agent": {"type": "string"}, "task": {"type": "string"}},
+            "agent": {"type": "string"}, "task": {"type": "string"},
+            "timeout_seconds": {"type": "integer"}},
             "required": ["agent", "task"], "additionalProperties": False},
         lambda args: {"job_id": worker_jobs.start(
             task_id, workers, args["agent"], args["task"],
-            lambda kind, **payload: emit(task_id, kind, **payload))}))
+            lambda kind, **payload: emit(task_id, kind, **payload),
+            on_finish=lambda job_id: _worker_finished(task_id, job_id),
+            timeout_seconds=args.get("timeout_seconds"))}))
     registry.register(python_harness.Tool(
         "get_agent", "Read the status and result of a previously started background worker",
         {"type": "object", "properties": {"job_id": {"type": "string"}},
          "required": ["job_id"], "additionalProperties": False},
         lambda args: worker_jobs.get(task_id, args["job_id"])))
+    registry.register(python_harness.Tool(
+        "cancel_agent", "Request cancellation of a queued or running background worker",
+        {"type": "object", "properties": {"job_id": {"type": "string"}},
+         "required": ["job_id"], "additionalProperties": False},
+        lambda args: worker_jobs.cancel(task_id, args["job_id"])))
+    registry.register(python_harness.Tool(
+        "search_messages", "Search this conversation's complete saved history for older context",
+        {"type": "object", "properties": {"query": {"type": "string"},
+                                         "limit": {"type": "integer"}},
+         "required": ["query"], "additionalProperties": False},
+        lambda args: store.search_messages(task_id, args["query"], args.get("limit", 10))))
+    registry.register(python_harness.Tool(
+        "read_message_context", "Read a saved message and nearby messages by message ID",
+        {"type": "object", "properties": {"message_id": {"type": "string"},
+                                         "before": {"type": "integer"},
+                                         "after": {"type": "integer"}},
+         "required": ["message_id"], "additionalProperties": False},
+        lambda args: store.read_message_context(task_id, args["message_id"],
+                                                args.get("before", 3), args.get("after", 3))))
     registry.register(python_harness.Tool(
         "search_documents", "Search uploaded documents and return source locations",
         {"type": "object", "properties": {
@@ -434,6 +563,271 @@ def _personal_tools(task_id, clearance):
         {"type": "object", "properties": {"content": {"type": "string"}},
             "required": ["content"], "additionalProperties": False},
         _save_note, effect="write"))
+
+    def todo_write(args):
+        raw = args["todos"]
+        todos = []
+        seen = set()
+        active = 0
+        for item in raw:
+            content = str(item["content"]).strip()
+            if not content:
+                raise ValueError("todo content must be a non-empty string")
+            if content in seen:
+                raise ValueError(f"duplicate todo content: {content}")
+            seen.add(content)
+            if item["status"] == "in_progress":
+                active += 1
+            todos.append({"content": content, "status": item["status"]})
+        if active > 1:
+            raise ValueError(f"at most one todo may be in_progress (got {active})")
+        store.run("UPDATE tasks SET todos=? WHERE id=?", (json.dumps(todos, ensure_ascii=False), task_id))
+        counts = {"pending": 0, "inProgress": 0, "completed": 0}
+        for todo in todos:
+            key = {"pending": "pending", "in_progress": "inProgress", "completed": "completed"}[todo["status"]]
+            counts[key] += 1
+        return {"todos": todos, "counts": counts}
+
+    registry.register(python_harness.Tool(
+        "todo_write", "Record and update a task list to plan multi-step work and show progress; "
+        "skip it for trivial single-step tasks. Add one todo per concrete step before you start. "
+        "The COMPLETE task list replaces any previous list. Mark each todo completed as soon as it is done.",
+        {"type": "object", "properties": {"todos": {"type": "array", "items": {
+            "type": "object", "properties": {
+                "content": {"type": "string"},
+                "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}},
+            "required": ["content", "status"], "additionalProperties": False}}},
+         "required": ["todos"], "additionalProperties": False},
+        todo_write,
+        output={"type": "object", "properties": {
+            "todos": {"type": "array", "items": {"type": "object", "properties": {
+                "content": {"type": "string"}, "status": {"type": "string"}},
+                "required": ["content", "status"], "additionalProperties": False}},
+            "counts": {"type": "object", "properties": {
+                "pending": {"type": "integer"}, "inProgress": {"type": "integer"},
+                "completed": {"type": "integer"}},
+                "required": ["pending", "inProgress", "completed"], "additionalProperties": False}},
+            "required": ["todos", "counts"], "additionalProperties": False}))
+
+    def ask_user_question(args):
+        questions = args["questions"]
+        question_id = store.request_user_questions(task_id, questions)
+        emit(task_id, "user_questions_required", question_id=question_id, questions=questions)
+        for _ in range(240):  # ~120s foreground wait
+            answers = store.user_question_answers(question_id)
+            if answers is not None:
+                emit(task_id, "user_questions_answered", question_id=question_id, answers=answers)
+                return {"answers": answers}
+            time.sleep(0.5)
+        emit(task_id, "user_questions_skipped", question_id=question_id)
+        return {"answers": []}
+
+    registry.register(python_harness.Tool(
+        "ask_user_question", "Ask the user a concise question when you need confirmation, a choice, "
+        "or missing information before proceeding.",
+        {"type": "object", "properties": {"questions": {"type": "array", "items": {
+            "type": "object", "additionalProperties": True, "properties": {
+                "id": {"type": "string"}, "question": {"type": "string"},
+                "header": {"type": "string"},
+                "options": {"type": "array", "items": {"type": "object", "additionalProperties": True,
+                    "properties": {"label": {"type": "string"}, "description": {"type": "string"}}}},
+                "multi_select": {"type": "boolean"}},
+            "required": ["id", "question"]}}},
+         "required": ["questions"], "additionalProperties": False},
+        ask_user_question,
+        output={"type": "object", "properties": {"answers": {"type": "array", "items": {
+            "type": "object", "properties": {
+                "id": {"type": "string"}, "selected": {"type": "array", "items": {"type": "string"}},
+                "custom": {"type": "string"}},
+            "required": ["id", "selected"], "additionalProperties": False}}},
+            "required": ["answers"], "additionalProperties": False}))
+
+    registry.register(python_harness.Tool(
+        "get_goal", "Read the current session goal, including the id and revision that update_goal requires.",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        lambda _args: goal.get(task_id)))
+    registry.register(python_harness.Tool(
+        "create_goal", "Create a persisted goal that keeps this session working across automatic continuation "
+        "rounds. Use it when the direct human request is a long-running objective; not for single-turn work.",
+        {"type": "object", "properties": {
+            "objective": {"type": "string"}, "max_goal_rounds": {"type": "integer"}},
+         "required": ["objective"], "additionalProperties": False},
+        lambda args: goal.create(task_id, args["objective"], args.get("max_goal_rounds"))))
+    registry.register(python_harness.Tool(
+        "update_goal", "Update the current goal.",
+        {"type": "object", "properties": {
+            "goal_id": {"type": "string"}, "revision": {"type": "integer"},
+            "action": {"type": "string", "enum": ["edit", "pause", "resume", "complete", "blocked"]},
+            "objective": {"type": "string"}, "max_goal_rounds": {"type": "integer"},
+            "blocked_reason": {"type": "string"}},
+         "required": ["goal_id", "revision", "action"], "additionalProperties": False},
+        lambda args: goal.update(task_id, args["goal_id"], args["revision"], args["action"],
+                                 args.get("objective"), args.get("max_goal_rounds"),
+                                 args.get("blocked_reason"))))
+    registry.register(python_harness.Tool(
+        "list_feedback", "Read the human feedback recorded for this task",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        lambda _args: store.list_feedback(task_id)))
+    registry.register(python_harness.Tool(
+        "core_memory_set", "Set a core-memory block (user preferences or standing facts, always in context)",
+        {"type": "object", "properties": {"block": {"type": "string"}, "content": {"type": "string"}},
+         "required": ["block", "content"], "additionalProperties": False},
+        lambda args: store.core_memory_set(task_id, args["block"], args["content"])))
+    registry.register(python_harness.Tool(
+        "core_memory_list", "List this task's core-memory blocks",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        lambda _args: store.core_memory_get(task_id)))
+    for tool_name, description, parameters, server, remote_name in mcp_client.load_tools():
+        registry.register(python_harness.Tool(
+            tool_name, f"[MCP:{server['name']}] {description}".strip(), parameters,
+            lambda args, _server=server, _name=remote_name: mcp_client._call_tool(_server, _name, args)))
+    registry.register(python_harness.Tool(
+        "web_search", "Search the web for current information and return source URLs",
+        {"type": "object", "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+         "required": ["queries"], "additionalProperties": False},
+        lambda args: web.search(args["queries"])))
+    registry.register(python_harness.Tool(
+        "web_fetch", "Fetch the content of a specific URL and return it as plain text",
+        {"type": "object", "properties": {"url": {"type": "string"}},
+         "required": ["url"], "additionalProperties": False},
+        lambda args: web.fetch(args["url"])))
+    registry.register(python_harness.Tool(
+        "storage_set", "Store a JSON-serializable value under a key in the non-session storage",
+        {"type": "object", "properties": {"key": {"type": "string"}, "value": {}},
+         "required": ["key", "value"], "additionalProperties": False},
+        lambda args: store.storage_set(args["key"], args["value"])))
+    registry.register(python_harness.Tool(
+        "storage_get", "Read the value stored under a key (None when absent)",
+        {"type": "object", "properties": {"key": {"type": "string"}},
+         "required": ["key"], "additionalProperties": False},
+        lambda args: store.storage_get(args["key"])))
+    registry.register(python_harness.Tool(
+        "storage_list", "List the keys in the non-session storage",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        lambda _args: store.storage_list()))
+    registry.register(python_harness.Tool(
+        "read_document", "Read a txt/md/docx file from the workspace and return its text",
+        {"type": "object", "properties": {"path": {"type": "string"}},
+         "required": ["path"], "additionalProperties": False},
+        lambda args: document.read_document(str(sandbox.resolve_workspace_path(args["path"], root)))))
+    registry.register(python_harness.Tool(
+        "write_document", "Write text content to a file (docx for .docx, plain UTF-8 otherwise)",
+        {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+         "required": ["path", "content"], "additionalProperties": False},
+        lambda args: document.write_document(str(sandbox.resolve_workspace_path(args["path"], root)),
+                                             args["content"]), effect="write"))
+    registry.register(python_harness.Tool(
+        "workspace_info", "Return the workspace root path and its top-level entries",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        lambda _args: workspace.info(root)))
+    registry.register(python_harness.Tool(
+        "list_files", "List the entries of a directory in the workspace",
+        {"type": "object", "properties": {"path": {"type": "string"}},
+         "required": ["path"], "additionalProperties": False},
+        lambda args: fs.list_dir(args["path"], root)))
+    registry.register(python_harness.Tool(
+        "glob", "Find workspace files matching a glob pattern",
+        {"type": "object", "properties": {"pattern": {"type": "string"}},
+         "required": ["pattern"], "additionalProperties": False},
+        lambda args: fs.glob(args["pattern"], root)))
+    registry.register(python_harness.Tool(
+        "grep", "Search text files for a regular expression and return matching lines",
+        {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}},
+         "required": ["pattern"], "additionalProperties": False},
+        lambda args: fs.grep(args["pattern"], args.get("path", "."), root)))
+    registry.register(python_harness.Tool(
+        "run_command", "Run a shell command in the workspace (requires approval)",
+        {"type": "object", "properties": {
+            "command": {"type": "string"}, "description": {"type": "string"},
+            "timeout_seconds": {"type": "integer"}, "workdir": {"type": "string"}},
+         "required": ["command", "description"], "additionalProperties": False},
+        lambda args: shell.run(args["command"], args.get("timeout_seconds"), args.get("workdir"), root),
+        effect="write"))
+    registry.register(python_harness.Tool(
+        "deliver_file", "Record a workspace file as an explicit deliverable of this task",
+        {"type": "object", "properties": {"path": {"type": "string"}},
+         "required": ["path"], "additionalProperties": False},
+        lambda args: store.add_deliverable(task_id, args["path"])))
+    registry.register(python_harness.Tool(
+        "list_deliverables", "List the files delivered by this task",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        lambda _args: store.list_deliverables(task_id)))
+    registry.register(python_harness.Tool(
+        "team_task_create", "Create one shared team task on the board",
+        {"type": "object", "properties": {
+            "subject": {"type": "string"}, "description": {"type": "string"},
+            "blocked_by": {"type": "array", "items": {"type": "string"}},
+            "write_scopes": {"type": "array", "items": {"type": "string"}}},
+         "required": ["subject", "description"], "additionalProperties": False},
+        lambda args: team.create(args["subject"], args["description"],
+                                 args.get("blocked_by"), args.get("write_scopes"))))
+    registry.register(python_harness.Tool(
+        "team_task_list", "List shared team tasks (excludes deleted)",
+        {"type": "object", "properties": {
+            "status": {"type": "string"}, "owner": {"type": "string"},
+            "unowned": {"type": "boolean"}, "cursor": {"type": "integer"}, "limit": {"type": "integer"}},
+         "additionalProperties": False},
+        lambda args: team.list_tasks(args.get("status"), args.get("owner"), args.get("unowned"),
+                                     args.get("cursor", 0), args.get("limit", 50))))
+    registry.register(python_harness.Tool(
+        "team_task_get", "Read one shared team task by id",
+        {"type": "object", "properties": {"task_id": {"type": "string"}},
+         "required": ["task_id"], "additionalProperties": False},
+        lambda args: team.get(args["task_id"])))
+    registry.register(python_harness.Tool(
+        "team_task_update", "Compare-and-set update of a shared team task",
+        {"type": "object", "properties": {
+            "task_id": {"type": "string"}, "expected_revision": {"type": "integer"},
+            "action": {"type": "string", "enum": list(team.ACTIONS)},
+            "subject": {"type": "string"}, "description": {"type": "string"},
+            "blocked_by": {"type": "array", "items": {"type": "string"}},
+            "write_scopes": {"type": "array", "items": {"type": "string"}},
+            "owner": {"type": "string"}},
+         "required": ["task_id", "expected_revision", "action"], "additionalProperties": False},
+        lambda args: team.update(args["task_id"], args["expected_revision"], args["action"],
+                                 args.get("subject"), args.get("description"),
+                                 args.get("blocked_by"), args.get("write_scopes"), args.get("owner"))))
+    registry.register(python_harness.Tool(
+        "get_setting", "Read a user setting by key (None when absent)",
+        {"type": "object", "properties": {"key": {"type": "string"}},
+         "required": ["key"], "additionalProperties": False},
+        lambda args: store.setting_get(args["key"])))
+    registry.register(python_harness.Tool(
+        "get_credential", "Read a named credential's value (None when absent)",
+        {"type": "object", "properties": {"name": {"type": "string"}},
+         "required": ["name"], "additionalProperties": False},
+        lambda args: store.credential_get(args["name"])))
+    registry.register(python_harness.Tool(
+        "schedule_create", "Create a scheduled follow-up (title, prompt, RFC 5545 rrule, target)",
+        {"type": "object", "properties": {
+            "title": {"type": "string"}, "prompt": {"type": "string"},
+            "rrule": {"type": "string"}, "target": {"type": "string"}},
+         "required": ["title", "prompt", "rrule"], "additionalProperties": False},
+        lambda args: schedule.create(args["title"], args["prompt"], args["rrule"],
+                                     args.get("target", "this_session"))))
+    registry.register(python_harness.Tool(
+        "schedule_list", "List scheduled follow-ups",
+        {"type": "object", "properties": {"active": {"type": "boolean"},
+                                          "limit": {"type": "integer"}, "offset": {"type": "integer"}},
+         "additionalProperties": False},
+        lambda args: schedule.list_schedules(args.get("active"), args.get("limit", 100),
+                                             args.get("offset", 0))))
+    registry.register(python_harness.Tool(
+        "schedule_view", "View one scheduled follow-up by id",
+        {"type": "object", "properties": {"id": {"type": "string"}},
+         "required": ["id"], "additionalProperties": False},
+        lambda args: schedule.view(args["id"])))
+    registry.register(python_harness.Tool(
+        "schedule_edit", "Update/pause/resume/delete a scheduled follow-up",
+        {"type": "object", "properties": {
+            "id": {"type": "string"}, "action": {"type": "string",
+                "enum": ["update", "pause", "resume", "delete"]},
+            "title": {"type": "string"}, "prompt": {"type": "string"},
+            "rrule": {"type": "string"}, "target": {"type": "string"},
+            "active": {"type": "boolean"}},
+         "required": ["id", "action"], "additionalProperties": False},
+        lambda args: schedule.edit(args["id"], args["action"], args.get("title"), args.get("prompt"),
+                                   args.get("rrule"), args.get("target"), args.get("active"))))
     return registry
 
 
@@ -442,7 +836,7 @@ def _chat_turn(task_id, item):
         store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
         emit(task_id, "paused")
         return
-    prompt = harness.conversation_prompt(item["messages"])
+    prompt = harness.conversation_prompt(_context_messages(item))
     emit(task_id, "agent_started", agent="assistant", input=item["goal"])
     try:
         result = invoke(task_id, "assistant", prompt,

@@ -1,0 +1,108 @@
+import { useEffect, useState } from 'react'
+import { CalendarClock, FolderOpen, Keyboard, Pause, Play, Plus, Puzzle, RefreshCw, Trash2 } from 'lucide-react'
+import { api, json, type Workspace as WorkspaceItem } from './api'
+
+type Schedule = { id: string; title: string; prompt: string; rrule: string; active: boolean; next_run_at: string | null; last_run_at: string | null; last_task_id: string | null }
+type Tool = { name: string; description: string; effect: string }
+
+export function NewWorkspaceDialog({ close, created }: { close: () => void; created: (workspace: WorkspaceItem) => void }) {
+  const [name, setName] = useState('')
+  const [path, setPath] = useState('')
+  const [source, setSource] = useState<'local' | 'manual'>(window.agentflowDesktop ? 'local' : 'manual')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function submit(event: React.FormEvent) {
+    event.preventDefault()
+    if (!name.trim() || !path.trim()) return
+    setBusy(true); setError('')
+    try {
+      const workspace = await api<WorkspaceItem>('/workspaces', json('POST', { name: name.trim(), path: path.trim() }))
+      created(workspace)
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+  async function pickLocal() {
+    if (!window.agentflowDesktop) return
+    setError('')
+    try {
+      const choice = await window.agentflowDesktop.pickWorkspace()
+      if (choice.canceled || !choice.path) return
+      setPath(choice.path)
+      if (!name.trim()) setName(choice.path.split(/[\\/]/).filter(Boolean).at(-1) || '新工作区')
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+  return <div className="af-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
+    <form className="af-workspace-dialog" role="dialog" aria-modal="true" aria-labelledby="af-new-workspace-title" onSubmit={event => void submit(event)} onKeyDown={event => { if (event.key === 'Escape') close() }}>
+      <h2 id="af-new-workspace-title">新建工作区</h2>
+      <p>选择一个本机目录，Agent 将在这个目录中读取和执行文件任务。</p>
+      <div className="af-workspace-source" role="group" aria-label="工作区来源"><button type="button" className={source === 'local' ? 'active' : ''} onClick={() => setSource('local')}><FolderOpen size={18} /> 本地文件夹</button><button type="button" className={source === 'manual' ? 'active' : ''} onClick={() => setSource('manual')}><Keyboard size={18} /> 手动输入路径</button></div>
+      {source === 'local' && window.agentflowDesktop && <button className="af-pick-folder" type="button" onClick={() => void pickLocal()}><FolderOpen size={16} /> 选择文件夹…</button>}
+      {source === 'local' && !window.agentflowDesktop && <p className="af-dialog-hint">浏览器无法读取本机文件夹的完整路径，请使用“手动输入路径”。</p>}
+      <label htmlFor="af-workspace-path">本机目录路径</label>
+      <input id="af-workspace-path" value={path} readOnly={source === 'local' && Boolean(window.agentflowDesktop)} onChange={event => setPath(event.target.value)} placeholder="例如 D:\\Projects\\MyApp" />
+      <label htmlFor="af-workspace-name">工作区名称</label>
+      <input id="af-workspace-name" maxLength={80} value={name} onChange={event => setName(event.target.value)} placeholder="输入名称" />
+      {error && <div className="af-panel-error" role="alert">{error}</div>}
+      <div className="af-workspace-dialog-actions"><button type="button" onClick={close}>取消</button><button type="submit" disabled={busy || !name.trim() || !path.trim()}>添加工作区</button></div>
+    </form>
+  </div>
+}
+
+function localDate(value: string | null) {
+  return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'
+}
+
+export function AutomationsPanel({ openTask }: { openTask: (id: string) => void }) {
+  const [items, setItems] = useState<Schedule[]>([])
+  const [title, setTitle] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [runAt, setRunAt] = useState('')
+  const [repeat, setRepeat] = useState('once')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const refresh = () => api<Schedule[]>('/schedules').then(setItems).catch(e => setError(String(e)))
+  useEffect(() => {
+    void refresh()
+    const timer = window.setInterval(() => { void refresh() }, 15000)
+    return () => window.clearInterval(timer)
+  }, [])
+  async function create() {
+    if (!title.trim() || !prompt.trim() || !runAt) return
+    setBusy(true); setError('')
+    try {
+      await api('/schedules', json('POST', { title, prompt, run_at: new Date(runAt).toISOString(), repeat }))
+      setTitle(''); setPrompt(''); setRunAt(''); await refresh()
+    } catch (e) { setError(String(e)) } finally { setBusy(false) }
+  }
+  async function action(id: string, value: string) {
+    setBusy(true); setError('')
+    try { await api(`/schedules/${id}/action`, json('POST', { action: value })); await refresh() }
+    catch (e) { setError(String(e)) } finally { setBusy(false) }
+  }
+  return <div className="af-panel-page"><header><CalendarClock size={22} /><div><h1>自动化任务</h1><p>应用运行期间按设定时间创建 AgentFlow 任务。</p></div></header>
+    <div className="af-panel-card"><h2>新建自动化任务</h2><div className="af-form-grid"><label>名称<input value={title} onChange={e => setTitle(e.target.value)} placeholder="例如：每日项目进度" /></label><label>首次运行时间<input type="datetime-local" value={runAt} onChange={e => setRunAt(e.target.value)} /></label><label>重复<select value={repeat} onChange={e => setRepeat(e.target.value)}><option value="once">仅一次</option><option value="daily">每天</option><option value="weekly">每周</option></select></label></div><label>执行指令<textarea value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="届时让 AgentFlow 完成什么？" /></label><button className="af-panel-primary" disabled={busy || !title.trim() || !prompt.trim() || !runAt} onClick={() => void create()}><Plus size={16} /> 创建任务</button></div>
+    {error && <p className="af-panel-error" role="alert">{error}</p>}
+    <h2 className="af-panel-list-title">已保存任务 · {items.length}</h2><div className="af-panel-list">{items.map(item => <article className="af-panel-card af-schedule" key={item.id}><div><strong>{item.title}</strong><p>{item.prompt}</p><small>{item.rrule === 'once' ? '仅一次' : item.rrule === 'daily' ? '每天' : '每周'} · 下次 {localDate(item.next_run_at)} · 上次 {localDate(item.last_run_at)}</small></div><div className="af-panel-actions">{item.last_task_id && <button onClick={() => openTask(item.last_task_id!)}>查看结果</button>}<button disabled={busy} onClick={() => void action(item.id, item.active ? 'pause' : 'resume')}>{item.active ? <Pause size={15} /> : <Play size={15} />}{item.active ? '暂停' : '启用'}</button><button disabled={busy} title="删除任务" onClick={() => void action(item.id, 'delete')}><Trash2 size={15} /></button></div></article>)}{items.length === 0 && <p className="af-panel-empty">还没有自动化任务。</p>}</div>
+  </div>
+}
+
+export function PluginsPanel() {
+  const [tools, setTools] = useState<Tool[]>([])
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  async function refresh() {
+    setLoading(true); setError('')
+    try { setTools(await api<Tool[]>('/plugins')) }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { void refresh() }, [])
+  const coreNames = new Set(['delegate_agent', 'start_agent', 'list_agents', 'get_agent', 'web_search', 'web_fetch', 'run_command', 'read_document', 'write_document'])
+  const core = tools.filter(tool => coreNames.has(tool.name))
+  const others = tools.filter(tool => !coreNames.has(tool.name))
+  function section(title: string, items: Tool[]) {
+    return <section className="af-plugin-section"><h2>{title}</h2><div className="af-plugin-list">{items.map(tool => <div className="af-plugin-row" key={tool.name}><div className="af-plugin-icon"><Puzzle size={22} /></div><div className="af-plugin-copy"><strong>{tool.name}</strong><p title={tool.description}>{tool.description}</p></div>{tool.effect !== 'read' && <span className="af-plugin-tag">需批准</span>}</div>)}</div></section>
+  }
+  return <div className="af-panel-page af-plugin-page"><header><div><h1>插件</h1><p>查看个人 Agent 当前可用的工具与权限。</p></div><button className="af-plugin-refresh" disabled={loading} onClick={() => void refresh()}><RefreshCw size={17} /> 刷新</button></header>{error && <p className="af-panel-error" role="alert">{error}</p>}{section('内置工具', core)}{section('其他工具', others)}</div>
+}
+

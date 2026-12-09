@@ -13,9 +13,9 @@
 | 表 | 用途 | 关键关系 |
 |---|---|---|
 | `folders` | 知识库目录 | 父目录可选 |
-| `documents` | 文件名与解析后正文 | `folder_id → folders` |
+| `documents` | 文件名、解析后正文与访问级别 | `folder_id → folders`；检索按访问级别过滤 |
 | `chunks`, `chunk_search` | 文本片段与 FTS5 索引 | 删除文档级联删除片段并同步索引 |
-| `tasks` | 目标、计划、游标、状态、结果及计划审批标记 | 任务是执行与恢复单元 |
+| `tasks` | 目标、计划、游标、状态、结果、计划审批标记及可读上限 | 任务是执行与恢复单元；检索受任务可读上限约束 |
 | `messages` | 多轮用户/助手消息 | `task_id → tasks` |
 | `events` | 可回放 Trace 和 SSE 事件 | `task_id → tasks`，自增 ID 作为流游标 |
 
@@ -23,18 +23,18 @@
 
 FastAPI 自动生成的接口说明在 `/docs`。主要接口：
 
-- `POST /api/tasks`：`{goal, require_plan_approval}`；`GET /api/tasks/{id}` 查询状态。
+- `POST /api/tasks`：`{goal, require_plan_approval, access_level}`；`GET /api/tasks/{id}` 查询状态。
 - `POST /api/tasks/{id}/approve-plan`：可带修改后的 `plan`；`POST /api/tasks/{id}/reroute` 在暂停、失败或待审批时改道。
 - `POST /api/tasks/{id}/pause`、`/resume`、`/messages`：干预、恢复和多轮续接。
 - `GET /api/tasks/{id}/events` 与 `/stream`：完整事件回放与流式进度。
-- `POST /api/documents`、`GET /api/search`：文件入库与检索。
+- `POST /api/documents`（支持 `access_level` 表单字段）、`GET /api/search`：文件入库与检索。
 - MCP 子 Agent：`uv run --extra integrations python -m agentflow.mcp_server`，工具 `search_documents(query, limit)`；对应 [SKILL.md](../.agents/skills/agentflow-knowledge/SKILL.md)。
 
 ## 取舍与边界
 
 Python/FastAPI 适合快速实现编排、文档解析和 API；React/TypeScript 负责可观察、可干预的工作台。前后端在同一仓库开发，生产式本地运行由 FastAPI 提供构建后的静态文件，一条命令启动。SQLite 便于本地复现和事务化保存；若以后需要多用户并发，再迁移到服务端数据库。FTS5 无额外向量服务，适合当前可演示的本地数据量，语义召回与中文复杂检索仍需专项评测。PaddleOCR 为可选依赖，以免普通文档场景承担模型下载成本。
 
-当前模型使用量和 Token 成本尚未从兼容 API 统一采集，因此 Trace 中不报告虚构的成本。任务暂停在步骤边界生效；正在执行的模型请求不会被强制取消。外部写操作、支付、跨产品 Agent 会话、日历和主动通知属于后续产品方向，不计入本课题 P0/P1 的已实现范围。
+当前模型使用量和 Token 成本尚未从兼容 API 统一采集，因此 Trace 中不报告虚构的成本。任务暂停在步骤边界生效；正在执行的模型请求不会被强制取消。文档访问控制采用「级别 + 任务可读上限」的简单模型，在检索层过滤；它防的是把机密内容送进模型 prompt 和第三方 API，而不是多用户间的横向隔离——多用户 RBAC 仍需独立的身份与授权体系。外部写操作、支付、跨产品 Agent 会话、日历和主动通知属于后续产品方向，不计入本课题 P0/P1 的已实现范围。
 
 ## 回答正确性与幻觉边界
 
@@ -55,7 +55,7 @@ Python/FastAPI 适合快速实现编排、文档解析和 API；React/TypeScript
 
 | 要求 | 实现入口 | 自动验证 |
 |---|---|
-| 一条命令本地启动、工作台前端 | `scripts/start.py`、`frontend/src/App.tsx` | `tests/smoke_http.py` |
+| 一条命令本地启动、工作台前端 | `scripts/start.py`、`frontend/src/DesktopApp.tsx` | `tests/smoke_http.py` |
 | 规划、四个 Agent、动态补查 | `engine.py`、`agents.py` | `tests/test_p0.py` |
 | 目录与文件、PDF/DOCX/TXT、删除索引同步 | `knowledge.py`、`store.py`、`app.py` | `tests/test_p0.py`、HTTP smoke |
 | 多轮消息、暂停恢复、Trace、引用 | `engine.py`、`store.py`、SSE | `tests/test_p0.py` |

@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -97,6 +98,123 @@ class HarnessTest(unittest.TestCase):
                 time.sleep(0.02)
         self.assertEqual(state["result"], "4")
         self.assertTrue(store.rows("SELECT id FROM events WHERE task_id='parent' AND kind='worker_completed'"))
+        for _ in range(100):
+            if store.rows("SELECT id FROM events WHERE task_id='parent' AND kind='worker_settled'"):
+                break
+            time.sleep(0.02)
+        self.assertTrue(store.rows("SELECT id FROM events WHERE task_id='parent' AND kind='worker_settled'"))
+
+    def test_personal_agent_can_recall_old_messages_by_id(self):
+        store.run("INSERT INTO tasks(id,goal,status) VALUES('history','first','completed')")
+        store.run("INSERT INTO tasks(id,goal,status) VALUES('other','secret','completed')")
+        store.run("INSERT INTO messages(id,task_id,role,body) VALUES('first','history','user',?)",
+                  ("预算是 42%_ 元",))
+        for index in range(25):
+            store.run("INSERT INTO messages(id,task_id,role,body) VALUES(?,?,?,?)",
+                      (f"later-{index}", "history", "assistant", f"后续消息 {index}"))
+        store.run("INSERT INTO messages(id,task_id,role,body) VALUES('secret','other','user','预算是 99%_ 元')")
+        tools = engine._personal_tools("history", "public")
+        hits = tools.execute("search_messages", json.dumps({"query": "42%_"}))
+        self.assertEqual([hit["id"] for hit in hits], ["first"])
+        self.assertEqual(tools.execute("read_message_context", json.dumps({"message_id": "first", "after": 1}))[1]["id"],
+                         "later-0")
+        with self.assertRaises(ValueError):
+            tools.execute("read_message_context", json.dumps({"message_id": "secret"}))
+
+    def test_todo_write_replaces_list_and_validates(self):
+        store.run("INSERT INTO tasks(id,goal,status) VALUES('todo-task','goal','completed')")
+        tools = engine._personal_tools("todo-task", "public")
+        result = tools.execute("todo_write", json.dumps({"todos": [
+            {"content": "第一步", "status": "in_progress"},
+            {"content": "第二步", "status": "pending"},
+        ]}))
+        self.assertEqual(result["counts"], {"pending": 1, "inProgress": 1, "completed": 0})
+        persisted = json.loads(store.one("SELECT todos FROM tasks WHERE id='todo-task'")["todos"])
+        self.assertEqual(persisted, [{"content": "第一步", "status": "in_progress"},
+                                     {"content": "第二步", "status": "pending"}])
+        with self.assertRaises(ValueError):
+            tools.execute("todo_write", json.dumps({"todos": [
+                {"content": "a", "status": "pending"}, {"content": "a", "status": "pending"}]}))
+        with self.assertRaises(ValueError):
+            tools.execute("todo_write", json.dumps({"todos": [
+                {"content": "a", "status": "in_progress"}, {"content": "b", "status": "in_progress"}]}))
+
+    def test_ask_user_question_waits_for_answer(self):
+        store.run("INSERT INTO tasks(id,goal,status) VALUES('ask-task','goal','completed')")
+        tools = engine._personal_tools("ask-task", "public")
+        result_holder = []
+
+        def run():
+            result_holder.append(tools.execute("ask_user_question", json.dumps({"questions": [
+                {"id": "q1", "question": "确认一下？", "options": [{"label": "是"}, {"label": "否"}]}
+            ]})))
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        for _ in range(200):
+            row = store.one("SELECT id FROM user_questions WHERE task_id='ask-task'")
+            if row:
+                break
+            time.sleep(0.01)
+        question_id = store.one("SELECT id FROM user_questions WHERE task_id='ask-task'")["id"]
+        store.submit_user_answers(question_id, [{"id": "q1", "selected": ["是"]}])
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result_holder[0]["answers"], [{"id": "q1", "selected": ["是"]}])
+
+    def test_feedback_is_recorded_and_readable(self):
+        store.run("INSERT INTO tasks(id,goal,status) VALUES('fb-task','goal','completed')")
+        store.record_feedback("fb-task", rating="positive", comment="很好")
+        store.record_feedback("fb-task", rating="negative", comment="引用不准确")
+        self.assertEqual(len(store.list_feedback("fb-task")), 2)
+        tools = engine._personal_tools("fb-task", "public")
+        listed = tools.execute("list_feedback", "{}")
+        self.assertEqual([item["rating"] for item in listed], ["positive", "negative"])
+
+    def test_search_messages_tokenized_fallback(self):
+        store.run("INSERT INTO tasks(id,goal,status) VALUES('tk-task','g','completed')")
+        store.run("INSERT INTO messages(id,task_id,role,body) VALUES('m1','tk-task','user','预算是 42 元')")
+        store.run("INSERT INTO messages(id,task_id,role,body) VALUES('m2','tk-task','user','天气很好')")
+        tools = engine._personal_tools("tk-task", "public")
+        hits = tools.execute("search_messages", json.dumps({"query": "预算多少"}))
+        self.assertEqual([hit["id"] for hit in hits], ["m1"])
+
+    def test_storage_kv_roundtrip(self):
+        store.run("INSERT INTO tasks(id,goal,status) VALUES('st-task','g','completed')")
+        store.storage_set("k1", {"a": 1})
+        store.storage_set("k2", "hello")
+        store.storage_set("k1", {"a": 2})  # upsert
+        self.assertEqual(store.storage_get("k1"), {"a": 2})
+        self.assertEqual(store.storage_get("k2"), "hello")
+        self.assertIsNone(store.storage_get("missing"))
+        self.assertEqual(store.storage_list(), ["k1", "k2"])
+        tools = engine._personal_tools("st-task", "public")
+        self.assertEqual(tools.execute("storage_get", json.dumps({"key": "k2"})), "hello")
+
+    def test_deliverable_recorded_and_listed(self):
+        store.run("INSERT INTO tasks(id,goal,status) VALUES('dl-task','g','completed')")
+        store.add_deliverable("dl-task", "out/report.docx")
+        store.add_deliverable("dl-task", "out/data.csv")
+        self.assertEqual(len(store.list_deliverables("dl-task")), 2)
+        tools = engine._personal_tools("dl-task", "public")
+        delivered = tools.execute("deliver_file", json.dumps({"path": "out/final.docx"}))
+        self.assertEqual(delivered["path"], "out/final.docx")
+        self.assertEqual(len(store.list_deliverables("dl-task")), 3)
+
+    def test_settings_and_credentials(self):
+        store.run("INSERT INTO tasks(id,goal,status) VALUES('cfg-task','g','completed')")
+        store.setting_set("model", "deepseek-v4-pro")
+        store.setting_set("temperature", 0.5)
+        store.setting_set("model", "deepseek-v4-pro-2")  # upsert
+        self.assertEqual(store.setting_get("model"), "deepseek-v4-pro-2")
+        self.assertEqual(len(store.setting_list()), 2)
+        store.credential_set("api-key", "sk-123")
+        self.assertEqual(store.credential_get("api-key"), "sk-123")
+        self.assertIsNone(store.credential_get("missing"))
+        tools = engine._personal_tools("cfg-task", "public")
+        self.assertEqual(tools.execute("get_setting", json.dumps({"key": "temperature"})), 0.5)
+        self.assertEqual(tools.execute("get_credential", json.dumps({"name": "api-key"})), "sk-123")
+
 
 if __name__ == "__main__":
     unittest.main()

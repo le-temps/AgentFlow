@@ -1,0 +1,401 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUp, BookOpen, CalendarClock, Check, ChevronDown, CirclePause, FileText, Folder, FolderPlus, LayoutPanelLeft, MoreHorizontal, PanelRightClose, PanelRightOpen, Play, Plus, Puzzle, Search, Settings2, Shield, Sparkles, Trash2, Upload } from 'lucide-react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { ACCESS_LEVELS, ACCESS_LEVEL_LABELS, api, approveTool, getApprovals, getDocuments, getEvents, getFolders, getTask, getTasks, getWorkspaces, json, type Approval, type Document, type Folder as FolderType, type Task, type TaskSummary, type TraceEvent, type Workspace } from './api'
+import { computeDesktopColumns } from './dsh-layout'
+import { TraceCompact, TraceView, TurnTrace, splitTurns } from './TraceView'
+import { AutomationsPanel, NewWorkspaceDialog, PluginsPanel } from './WorkbenchPanels'
+import { ComposerCommands, matchingCommands, type CommandId } from './ComposerCommands'
+import './desktop.css'
+import './conversation.css'
+import './dsh-theme.css'
+import './workbench.css'
+
+type View = 'tasks' | 'knowledge' | 'automations' | 'plugins'
+type Inspector = 'plan' | 'sources' | 'activity'
+type CommandDialog = 'goal' | 'feedback' | 'permission' | 'model' | null
+type EventData = TraceEvent & { data: Record<string, unknown> }
+
+const statusText: Record<string, string> = {
+  queued: '排队中', running: '执行中', waiting_approval: '等待确认',
+  paused: '已暂停', failed: '失败', completed: '已完成',
+}
+const permissionText = { read_only: '只读模式', ask: '写入需确认', full: '完全权限' } as const
+type PermissionMode = keyof typeof permissionText
+
+function parseEvents(events: TraceEvent[]): EventData[] {
+  return events.map(event => {
+    try { return { ...event, data: JSON.parse(event.payload) as Record<string, unknown> } }
+    catch { return { ...event, data: {} } }
+  })
+}
+
+function errorMessage(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error)
+  return /Failed to fetch|NetworkError/i.test(message) ? '无法连接本地服务，请稍后重试。' : message
+}
+
+function SectionTitle({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
+  return <div className="af-section-title"><strong>{children}</strong>{action}</div>
+}
+
+export default function DesktopApp() {
+  const [view, setView] = useState<View>('tasks')
+  const [inspector, setInspector] = useState<Inspector>('plan')
+  const [conversationTab, setConversationTab] = useState<'conversation' | 'trace'>('conversation')
+  const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [mode, setMode] = useState<'auto' | 'agent' | 'chat' | 'task'>('auto')
+  const [viewport, setViewport] = useState(() => window.innerWidth)
+  const [tasks, setTasks] = useState<TaskSummary[]>([])
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([])
+  const [workspaceId, setWorkspaceId] = useState('agentflow')
+  const [newWorkspaceOpen, setNewWorkspaceOpen] = useState(false)
+  const [selected, setSelected] = useState<string | null>(null)
+  const selectedRef = useRef<string | null>(null)
+  const taskRequest = useRef(0)
+  const uploadInput = useRef<HTMLInputElement>(null)
+  const composerInput = useRef<HTMLTextAreaElement>(null)
+  const composerShell = useRef<HTMLDivElement>(null)
+  const [commandOpen, setCommandOpen] = useState(false)
+  const [commandIndex, setCommandIndex] = useState(0)
+  const [commandDialog, setCommandDialog] = useState<CommandDialog>(null)
+  const [commandDraft, setCommandDraft] = useState('')
+  const [feedbackRating, setFeedbackRating] = useState('')
+  const [permissionLevel, setPermissionLevel] = useState('public')
+  const [permissionApproval, setPermissionApproval] = useState(false)
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>('ask')
+  const [permissionPreset, setPermissionPreset] = useState<PermissionMode>('ask')
+  const [modelName, setModelName] = useState('')
+  const [modelChoices, setModelChoices] = useState<string[]>([])
+  const [notice, setNotice] = useState('')
+  const [task, setTask] = useState<Task | null>(null)
+  const [events, setEvents] = useState<TraceEvent[]>([])
+  const [approvals, setApprovals] = useState<Approval[]>([])
+  const [folders, setFolders] = useState<FolderType[]>([])
+  const [documents, setDocuments] = useState<Document[]>([])
+  const [folderId, setFolderId] = useState('')
+  const [goal, setGoal] = useState('')
+  const [followUp, setFollowUp] = useState('')
+  const [requireApproval, setRequireApproval] = useState(false)
+  const [clearance, setClearance] = useState('public')
+  const [uploadLevel, setUploadLevel] = useState('public')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const refreshList = useCallback(async () => {
+    const [nextTasks, nextFolders, nextDocuments, nextWorkspaces] = await Promise.all([getTasks(), getFolders(), getDocuments(), getWorkspaces()])
+    setTasks(nextTasks); setFolders(nextFolders); setDocuments(nextDocuments); setWorkspaces(nextWorkspaces)
+  }, [])
+  const refreshTask = useCallback(async (id: string) => {
+    if (selectedRef.current !== id) return
+    const request = ++taskRequest.current
+    const [item, trace, pendingApprovals] = await Promise.all([getTask(id), getEvents(id), getApprovals(id)])
+    if (selectedRef.current !== id || request !== taskRequest.current) return
+    setTask(item); setEvents(trace); setApprovals(pendingApprovals)
+    setTasks(previous => previous.map(entry => entry.id === id ? { ...entry, status: item.status, goal: item.goal, route: item.route, workspace_id: item.workspace_id } : entry))
+  }, [])
+  function selectConversation(id: string | null) {
+    if (selectedRef.current === id) return
+    selectedRef.current = id
+    taskRequest.current += 1
+    setSelected(id)
+    setTask(null)
+    setEvents([])
+    setApprovals([])
+    setFollowUp('')
+    setCommandOpen(false)
+    setCommandDialog(null)
+  }
+  useEffect(() => { void refreshList().catch(e => setError(errorMessage(e))) }, [refreshList])
+  useEffect(() => { void api<{ current: string; choices: string[] }>('/models').then(result => {
+    setModelName(result.current); setModelChoices(result.choices)
+  }).catch(e => setError(errorMessage(e))) }, [])
+  useEffect(() => {
+    if (!commandOpen) return
+    const closeOutside = (event: PointerEvent) => {
+      if (!composerShell.current?.contains(event.target as Node)) setCommandOpen(false)
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    return () => document.removeEventListener('pointerdown', closeOutside)
+  }, [commandOpen])
+  useEffect(() => { const resize = () => setViewport(window.innerWidth); window.addEventListener('resize', resize); return () => window.removeEventListener('resize', resize) }, [])
+  useEffect(() => {
+    if (!selected) { setTask(null); setEvents([]); return }
+    void refreshTask(selected).catch(e => { if (selectedRef.current === selected) setError(errorMessage(e)) })
+    const stream = new EventSource(`/api/tasks/${selected}/stream`)
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined
+    stream.addEventListener('update', () => {
+      if (refreshTimer) clearTimeout(refreshTimer)
+      refreshTimer = setTimeout(() => {
+        void refreshTask(selected).catch(e => { if (selectedRef.current === selected) setError(errorMessage(e)) })
+      }, 120)
+    })
+    return () => { if (refreshTimer) clearTimeout(refreshTimer); stream.close() }
+  }, [selected, refreshTask])
+
+  async function run(action: () => Promise<unknown>) {
+    setBusy(true); setError('')
+    try { await action(); await refreshList(); if (selected) await refreshTask(selected) }
+    catch (e) { setError(errorMessage(e)) }
+    finally { setBusy(false) }
+  }
+
+  const trace = useMemo(() => parseEvents(events), [events])
+  const turns = useMemo(() => splitTurns(events), [events])
+  const userMessages = task?.messages.filter(m => m.role === 'user') || []
+  const assistantMessages = task?.messages.filter(m => m.role === 'assistant') || []
+  const latestTurn = trace.reduce((last, event, i) => event.kind === 'turn_started' ? i : last, -1)
+  const liveDraft = trace.slice(latestTurn + 1).filter(e => e.kind === 'draft_delta').map(e => String(e.data.text || '')).join('')
+  const sources = Array.from(new Map(trace.filter(e => e.kind === 'agent_completed' && e.data.agent === 'researcher')
+    .flatMap(e => Array.isArray(e.data.sources) ? e.data.sources as Record<string, unknown>[] : [])
+    .map(source => [`${source.document_id}:${source.location}`, source])).values())
+  const visibleDocs = documents.filter(doc => !folderId || doc.folder_id === folderId)
+  const openingConversation = Boolean(selected && !task)
+  const composerText = task ? followUp : goal
+  const commandQuery = composerText.startsWith('/') ? composerText.slice(1) : ''
+  const commandChoices = matchingCommands(commandQuery).filter(command => !command.needsConversation || Boolean(task))
+  const columns = computeDesktopColumns(viewport, viewport < 900 ? 0 : Math.min(410, Math.round(viewport * 0.22)),
+    view === 'tasks' && inspectorOpen ? 306 : 0)
+
+  function newTask() { setView('tasks'); selectConversation(null); setGoal('') }
+  async function submitTask() {
+    if (!goal.trim()) return
+    await run(async () => {
+      const created = await api<{ id: string }>('/tasks', json('POST', {
+        goal: goal.trim(), require_plan_approval: requireApproval, access_level: clearance, mode,
+        workspace_id: workspaceId, model_name: modelName || null, permission_mode: permissionMode,
+      }))
+      setGoal(''); selectConversation(created.id)
+    })
+  }
+  async function submitFollowUp() {
+    if (!task || !followUp.trim()) return
+    await run(async () => {
+      await api(`/tasks/${task.id}/messages`, json('POST', { goal: followUp.trim(), mode }))
+      setFollowUp('')
+    })
+  }
+  async function decideApproval(approvalId: string, decision: 'approved' | 'denied') {
+    if (!task) return
+    await run(async () => { await approveTool(task.id, approvalId, decision) })
+  }
+  async function upload(file: File) {
+    const body = new FormData()
+    body.append('file', file)
+    body.append('folder_id', folderId)
+    body.append('access_level', uploadLevel)
+    await run(() => api('/documents', { method: 'POST', body }))
+  }
+
+  async function uploadFromDesktop() {
+    const desktop = window.agentflowDesktop
+    if (!desktop) return
+    await run(() => desktop.uploadDocuments({ folderId, accessLevel: uploadLevel }))
+  }
+
+  async function chooseCommand(id: CommandId) {
+    setCommandOpen(false)
+    setCommandIndex(0)
+    if (composerText.startsWith('/')) task ? setFollowUp('') : setGoal('')
+    try {
+      if (id === 'file') {
+        if (window.agentflowDesktop) void uploadFromDesktop()
+        else uploadInput.current?.click()
+      } else if (id === 'goal' && task) {
+        const current = await api<{ objective: string } | null>(`/tasks/${task.id}/goal`)
+        setCommandDraft(current?.objective || '')
+        setCommandDialog('goal')
+      } else if (id === 'plan') {
+        if (task) {
+          const next = !Boolean(task.plan_approval_required)
+          await run(async () => {
+            await api(`/tasks/${task.id}/permissions`, json('PATCH', { require_plan_approval: next }))
+            setMode('task')
+            setNotice(next ? '下轮任务将先确认计划' : '已退出计划确认模式')
+          })
+        } else {
+          setRequireApproval(!requireApproval)
+          setMode('task')
+          setNotice(!requireApproval ? '新任务将先确认计划' : '已退出计划确认模式')
+        }
+      } else if (id === 'feedback' && task) {
+        setFeedbackRating('')
+        setCommandDraft('')
+        setCommandDialog('feedback')
+      } else if (id === 'compact' && task) {
+        await run(async () => {
+          const result = await api<{ compacted: boolean }>(`/tasks/${task.id}/compact`, { method: 'POST' })
+          setNotice(result.compacted ? '较早的对话已压缩为上下文摘要' : '当前对话还不需要压缩')
+        })
+      } else if (id === 'permission') {
+        setPermissionLevel(task?.access_level || clearance)
+        setPermissionApproval(task ? Boolean(task.plan_approval_required) : requireApproval)
+        setPermissionPreset(task?.permission_mode || permissionMode)
+        setCommandDialog('permission')
+      } else if (id === 'model') {
+        setCommandDraft(task?.model_name || modelName)
+        setCommandDialog('model')
+      } else if (id === 'export' && task) {
+        const link = document.createElement('a')
+        link.href = `/api/tasks/${task.id}/export`
+        link.download = `agentflow-${task.id}.zip`
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        setNotice('已开始下载会话日志')
+      }
+    } catch (error) {
+      setError(errorMessage(error))
+    }
+  }
+
+  async function saveCommandDialog() {
+    if (commandDialog === 'goal' && task) {
+      if (!commandDraft.trim()) return
+      await run(async () => {
+        await api(`/tasks/${task.id}/goal`, json('PUT', { objective: commandDraft.trim() }))
+        setNotice('长期目标已保存')
+        setCommandDialog(null)
+      })
+    } else if (commandDialog === 'feedback' && task) {
+      if (!feedbackRating && !commandDraft.trim()) return
+      await run(async () => {
+        await api(`/tasks/${task.id}/feedback`, json('POST', { rating: feedbackRating || null, comment: commandDraft.trim() || null }))
+        setNotice('反馈已保存')
+        setCommandDialog(null)
+      })
+    } else if (commandDialog === 'permission') {
+      if (task) {
+        await run(async () => {
+          await api(`/tasks/${task.id}/permissions`, json('PATCH', { access_level: permissionLevel, require_plan_approval: permissionApproval, permission_mode: permissionPreset }))
+          setNotice('会话权限已更新')
+          setCommandDialog(null)
+        })
+      } else {
+        setClearance(permissionLevel)
+        setRequireApproval(permissionApproval)
+        setPermissionMode(permissionPreset)
+        setNotice('新任务权限已更新')
+        setCommandDialog(null)
+      }
+    } else if (commandDialog === 'model') {
+      if (!commandDraft.trim()) return
+      if (task) {
+        await run(async () => {
+          await api(`/tasks/${task.id}/model`, json('PUT', { model_name: commandDraft.trim() }))
+          setNotice('本会话模型已更新')
+          setCommandDialog(null)
+        })
+      } else {
+        setModelName(commandDraft.trim())
+        setNotice('新会话模型已更新')
+        setCommandDialog(null)
+      }
+    }
+  }
+
+  function handleComposerKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (commandOpen) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        setCommandIndex(index => Math.max(0, Math.min(commandChoices.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))))
+        return
+      }
+      if (event.key === 'Escape') { event.preventDefault(); setCommandOpen(false); return }
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        if (commandChoices[commandIndex]) void chooseCommand(commandChoices[commandIndex].id)
+        return
+      }
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      void (task ? submitFollowUp() : submitTask())
+    }
+  }
+
+  return <div className="af-app">
+    <div className="af-windowbar"><LayoutPanelLeft size={18} /><span>AgentFlow</span></div>
+    <div className="af-frame" style={{ '--af-sidebar-width': `${columns.sidebar}px`, '--af-inspector-width': `${columns.rightbar}px` } as React.CSSProperties}>
+      <aside className="af-rail">
+        <div className="af-brand"><span className="af-brand-mark"><Sparkles size={20} /></span><strong>AgentFlow</strong></div>
+        <div className="af-rail-top"><button className="af-new" onClick={newTask}><Plus size={17} /> 新对话</button></div>
+        <nav className="af-nav">
+          <button className={view === 'plugins' ? 'active' : ''} onClick={() => setView('plugins')}><Puzzle size={17} /> 插件</button>
+          <button className={view === 'automations' ? 'active' : ''} onClick={() => setView('automations')}><CalendarClock size={17} /> 自动化任务</button>
+          <button className={view === 'knowledge' ? 'active' : ''} onClick={() => setView('knowledge')}><BookOpen size={17} /> 知识库</button>
+        </nav>
+        <div className="af-rail-heading"><span>工作区</span><button title="新建工作区" aria-label="新建工作区" onClick={() => setNewWorkspaceOpen(true)}><FolderPlus size={17} /></button></div>
+        <div className="af-workspace-list">{workspaces.map(space => <div key={space.id}>
+          <button className={`af-workspace-name ${workspaceId === space.id && view === 'tasks' ? 'active' : ''}`} title={space.path || ''} onClick={() => { setWorkspaceId(space.id); selectConversation(null); setView('tasks') }}><Folder size={17} /><span>{space.name}</span></button>
+          {tasks.filter(entry => entry.workspace_id === space.id).map(entry => <button key={entry.id} className={`af-task-row ${selected === entry.id && view === 'tasks' ? 'selected' : ''}`} onClick={() => { setWorkspaceId(space.id); setView('tasks'); selectConversation(entry.id) }}><span>{entry.goal}</span></button>)}
+        </div>)}{tasks.length === 0 && <p className="af-rail-empty">你的对话和任务会显示在这里</p>}</div>
+        <div className="af-rail-bottom"><div className="af-avatar">AF</div><div><strong>个人 Agent</strong><small>对话、任务与本机资料</small></div><Settings2 size={16} /></div>
+      </aside>
+      <main className="af-main">
+        {error && <div className="af-error" role="alert">{error}<button onClick={() => setError('')}>关闭</button></div>}
+        {notice && <div className="af-notice" role="status">{notice}<button onClick={() => setNotice('')}>关闭</button></div>}
+        {view === 'automations' ? <AutomationsPanel openTask={id => { setWorkspaceId(tasks.find(entry => entry.id === id)?.workspace_id || 'agentflow'); selectConversation(id); setView('tasks') }} /> : view === 'plugins' ? <PluginsPanel /> : view === 'knowledge' ? <>
+          <div className="af-toolbar af-knowledge-toolbar"><div><small>工作空间 / 知识库</small><h1>知识库</h1></div><div className="af-toolbar-actions">{window.agentflowDesktop
+            ? <button className="af-primary af-upload" onClick={() => void uploadFromDesktop()}><Upload size={16} /> 上传文件</button>
+            : <label className="af-primary af-upload"><Upload size={16} /> 上传文件<input type="file" accept=".pdf,.docx,.txt" onChange={e => { const file = e.target.files?.[0]; if (file) void upload(file); e.target.value = '' }} /></label>}</div></div>
+          <div className="af-knowledge"><div className="af-knowledge-nav"><SectionTitle action={<button title="新建目录" onClick={() => { const name = prompt('目录名称'); if (name?.trim()) void run(() => api('/folders', json('POST', { name: name.trim() }))) }}><FolderPlus size={16} /></button>}>文件夹</SectionTitle><button className={!folderId ? 'active' : ''} onClick={() => setFolderId('')}><BookOpen size={16} /> 全部资料 <span>{documents.length}</span></button>{folders.map(folder => <button key={folder.id} className={folderId === folder.id ? 'active' : ''} onClick={() => setFolderId(folder.id)}><Folder size={16} /> {folder.name}<span>{documents.filter(doc => doc.folder_id === folder.id).length}</span></button>)}</div>
+            <div className="af-documents"><div className="af-documents-head"><div><strong>{folderId ? folders.find(f => f.id === folderId)?.name : '全部资料'}</strong><small>支持 PDF、DOCX 和 TXT；扫描版 PDF 可选 OCR</small></div><label>资料级别 <select value={uploadLevel} onChange={e => setUploadLevel(e.target.value)}>{ACCESS_LEVELS.map(level => <option key={level} value={level}>{ACCESS_LEVEL_LABELS[level]}</option>)}</select></label></div><div className="af-document-list">{visibleDocs.map(doc => <div className="af-document" key={doc.id}><div className="af-file-icon"><FileText size={19} /></div><div className="af-document-info"><strong>{doc.name}</strong><small>{ACCESS_LEVEL_LABELS[doc.access_level] || doc.access_level} · {doc.created_at?.slice(0, 16)}</small></div><select aria-label="移动文件" value={doc.folder_id || ''} onChange={e => void run(() => api(`/documents/${doc.id}`, json('PATCH', { folder_id: e.target.value || null })))}><option value="">默认知识库</option>{folders.map(folder => <option value={folder.id} key={folder.id}>{folder.name}</option>)}</select><button title="重命名" onClick={() => { const name = prompt('新文件名', doc.name); if (name?.trim()) void run(() => api(`/documents/${doc.id}`, json('PATCH', { name: name.trim() }))) }}><MoreHorizontal size={17} /></button><button title="删除" onClick={() => { if (confirm(`删除 ${doc.name}？`)) void run(() => api(`/documents/${doc.id}`, { method: 'DELETE' })) }}><Trash2 size={17} /></button></div>)}{visibleDocs.length === 0 && <div className="af-empty-docs"><Upload size={24} /><strong>这里还没有资料</strong><span>上传文件后，Agent 就可以从中查找证据。</span></div>}</div></div></div>
+        </> : <>
+          <div className="af-conversation-head"><div><h1>{task ? task.goal : selected ? tasks.find(entry => entry.id === selected)?.goal || '正在打开对话…' : '新对话'}</h1></div><div className="af-conversation-actions">{task && <span className={`af-status ${task.status}`}><span className="af-state-dot" />{statusText[task.status] || task.status}</span>}<button title={inspectorOpen ? '隐藏详情' : '显示详情'} onClick={() => setInspectorOpen(!inspectorOpen)}>{inspectorOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}</button></div></div>
+          <div className="af-main-tabs"><button className={conversationTab === 'conversation' ? 'active' : ''} onClick={() => setConversationTab('conversation')}>对话</button><button className={conversationTab === 'trace' ? 'active' : ''} onClick={() => setConversationTab('trace')}>轨迹</button></div>
+          {openingConversation ? <div className="af-conversation-loading" role="status">正在打开对话…</div> : conversationTab === 'trace' ? <TraceView events={events} /> : !task ? <div className="af-welcome"><div className="af-welcome-mark"><Sparkles size={28} /></div><h2>你的个人 Agent</h2></div> : <div className="af-conversation-scroll">{Array.from({ length: Math.max(turns.length, userMessages.length) }, (_, ti) => {
+            const isLast = ti === Math.max(turns.length, userMessages.length) - 1
+            return <div className="af-turn-block" key={ti}>
+              {userMessages[ti] && <div className="af-message user"><div className="af-bubble">{userMessages[ti].body}</div></div>}
+              {turns[ti] && <TurnTrace events={turns[ti]} />}
+              {assistantMessages[ti] && <div className="af-message assistant"><div className="af-bubble af-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{assistantMessages[ti].body}</ReactMarkdown></div></div>}
+              {isLast && !task.result && liveDraft && <div className="af-message assistant"><div className="af-bubble af-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{liveDraft}</ReactMarkdown></div></div>}
+              {isLast && !task.result && !liveDraft && ['queued', 'running', 'waiting_approval'].includes(task.status) && <div className="af-working"><span className="af-pulse" />{task.status === 'waiting_approval' ? '等待你确认执行计划' : '正在思考…'}</div>}
+            </div>
+          })}</div>}
+          {task && approvals.length > 0 && <div className="af-approval-banner">{approvals.map(a => <div className="af-approval-item" key={a.id}><div className="af-approval-info"><strong>请求授权 · {a.tool}</strong><small>{a.effect} 操作</small><pre>{a.arguments}</pre></div><div className="af-approval-actions"><button className="af-approve" onClick={() => void decideApproval(a.id, 'approved')}>批准</button><button className="af-deny" onClick={() => void decideApproval(a.id, 'denied')}>拒绝</button></div></div>)}</div>}<div className="af-composer-shell" ref={composerShell}>
+            {commandOpen && <ComposerCommands query={commandQuery} hasConversation={Boolean(task)} activeIndex={commandIndex} onSelect={id => void chooseCommand(id)} />}
+            <div className="af-composer">
+              <textarea
+                ref={composerInput}
+                aria-label="消息内容"
+                value={task ? followUp : goal}
+                onChange={e => { const value = e.target.value; task ? setFollowUp(value) : setGoal(value); setCommandOpen(value.startsWith('/')); setCommandIndex(0) }}
+                placeholder={openingConversation ? '正在打开对话…' : task ? '继续聊，或补充要求…' : '发消息或创建任务，上传资料到知识库…'}
+                onKeyDown={handleComposerKeyDown}
+                disabled={busy || openingConversation || (task ? ['running', 'queued', 'waiting_approval'].includes(task.status) : false)}
+              />
+              <div className="af-composer-bottom">
+                <div className="af-composer-leading">
+                  <button type="button" className="af-composer-add" title="添加内容或打开指令" aria-label="添加内容或打开指令" aria-expanded={commandOpen} onClick={() => { setCommandOpen(!commandOpen); setCommandIndex(0); composerInput.current?.focus() }}><Plus size={20} /></button>
+                  <input ref={uploadInput} className="af-composer-file" type="file" accept=".pdf,.docx,.txt" onChange={e => { const file = e.target.files?.[0]; if (file) void upload(file); e.target.value = '' }} />
+                  <button type="button" className="af-composer-permission" onClick={() => void chooseCommand('permission')}><Shield size={16} />{permissionText[task?.permission_mode || permissionMode]}<ChevronDown size={14} /></button>
+                </div>
+                <div className="af-composer-trailing">
+                  <label className="af-composer-select af-composer-mode"><select aria-label="对话模式" value={mode} onChange={e => setMode(e.target.value as 'auto' | 'agent' | 'chat' | 'task')}><option value="auto">自动判断</option><option value="agent">个人 Agent</option><option value="chat">直接对话</option><option value="task">资料任务</option></select><ChevronDown size={14} /></label>
+                  <button className="af-send" title="发送" aria-label="发送" disabled={busy || openingConversation || commandOpen || !(task ? followUp.trim() : goal.trim()) || (task ? ['running', 'queued', 'waiting_approval'].includes(task.status) : false)} onClick={() => void (task ? submitFollowUp() : submitTask())}><ArrowUp size={22} /></button>
+                </div>
+              </div>
+            </div>
+            <div className="af-composer-meta"><span>回车发送 · Shift + 回车换行</span>{task && <span>{statusText[task.status] || task.status} · {userMessages.length} 轮 · {events.length} 条轨迹</span>}</div>
+          </div>
+        </>}
+      </main>
+      {view === 'tasks' && inspectorOpen && <aside className="af-inspector"><div className="af-inspector-header"><strong>任务详情</strong><button onClick={() => setInspectorOpen(false)}><PanelRightClose size={17} /></button></div><div className="af-inspector-tabs"><button className={inspector === 'plan' ? 'active' : ''} onClick={() => setInspector('plan')}>计划</button><button className={inspector === 'sources' ? 'active' : ''} onClick={() => setInspector('sources')}>证据</button><button className={inspector === 'activity' ? 'active' : ''} onClick={() => setInspector('activity')}>轨迹</button></div>{task ? <div className="af-inspector-body">{inspector === 'plan' && (['chat', 'agent'].includes(task.route) ? <div className="af-inspector-empty">个人 Agent 的工具调用与任务委派可在轨迹中查看。</div> : <><SectionTitle>执行进度 <span>{task.cursor}/{task.plan.length}</span></SectionTitle><ol className="af-inspector-steps">{task.plan.map((step, i) => <li key={i} className={i < task.cursor ? 'done' : ''}><span>{i < task.cursor ? <Check size={13} /> : i + 1}</span><p>{step}</p></li>)}</ol><div className="af-inspector-actions">{task.status === 'running' && <button onClick={() => void run(() => api(`/tasks/${task.id}/pause`, { method: 'POST' }))}><CirclePause size={15} /> 暂停任务</button>}{['paused', 'failed'].includes(task.status) && <button onClick={() => void run(() => api(`/tasks/${task.id}/resume`, { method: 'POST' }))}><Play size={15} /> 恢复任务</button>}{task.status === 'waiting_approval' && <button className="primary" onClick={() => void run(() => api(`/tasks/${task.id}/approve-plan`, json('POST', {})))}><Check size={15} /> 确认计划</button>}{['waiting_approval', 'paused', 'failed'].includes(task.status) && <button onClick={() => { const value = prompt('每行一个步骤', task.plan.join('\n')); if (value?.trim()) void run(() => api(`/tasks/${task.id}/reroute`, json('POST', { plan: value.split('\n').map(s => s.trim()).filter(Boolean), reason: '用户修改计划' }))) }}><LayoutPanelLeft size={15} /> 修改计划</button>}</div></>)}{inspector === 'sources' && <><SectionTitle>引用资料 <span>{sources.length}</span></SectionTitle>{sources.map((source, i) => <div className="af-source" key={i}><FileText size={15} /><div><strong>{String(source.document)}</strong><small>{String(source.location)}</small><p>{String(source.excerpt || '')}</p></div></div>)}{sources.length === 0 && <p className="af-muted">检索结果会显示在这里。</p>}</>}{inspector === 'activity' && <><SectionTitle>执行轨迹 <span>{trace.filter(e => e.kind === 'agent_call' || e.kind === 'harness_step_started').length}</span></SectionTitle><TraceCompact events={events} /></>}</div> : <div className="af-inspector-empty"><Search size={22} /><span>选择任务后查看计划、证据和执行轨迹。</span></div>}</aside>}
+    </div>
+    {newWorkspaceOpen && <NewWorkspaceDialog close={() => setNewWorkspaceOpen(false)} created={space => { setWorkspaces(previous => [...previous, space]); setWorkspaceId(space.id); selectConversation(null); setView('tasks'); setNewWorkspaceOpen(false) }} />}
+    {commandDialog && <div className="af-command-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setCommandDialog(null) }}>
+      <form className="af-command-dialog" role="dialog" aria-modal="true" aria-label={{ goal: '长期目标', feedback: '会话反馈', permission: '权限设置', model: '模型选择' }[commandDialog]}
+        onSubmit={event => { event.preventDefault(); void saveCommandDialog() }} onKeyDown={event => { if (event.key === 'Escape') setCommandDialog(null) }}>
+        <div className="af-command-dialog-head"><h2>{{ goal: '长期目标', feedback: '会话反馈', permission: '权限设置', model: '模型选择' }[commandDialog]}</h2><button type="button" onClick={() => setCommandDialog(null)}>关闭</button></div>
+        {commandDialog === 'goal' && <label>任务目标<textarea autoFocus value={commandDraft} onChange={event => setCommandDraft(event.target.value)} placeholder="写下这段会话需要长期推进的目标" /></label>}
+        {commandDialog === 'feedback' && <><label>评价<select value={feedbackRating} onChange={event => setFeedbackRating(event.target.value)}><option value="">不选择</option><option value="positive">有帮助</option><option value="negative">需要改进</option></select></label><label>反馈内容<textarea autoFocus value={commandDraft} onChange={event => setCommandDraft(event.target.value)} placeholder="告诉 Agent 哪些地方做得好，或需要改进" /></label></>}
+        {commandDialog === 'permission' && <><label>执行权限<select value={permissionPreset} onChange={event => setPermissionPreset(event.target.value as PermissionMode)}><option value="read_only">只读模式</option><option value="ask">写入需确认</option><option value="full">完全权限（写入无需逐次确认）</option></select></label><label>可使用的资料级别<select value={permissionLevel} onChange={event => setPermissionLevel(event.target.value)}>{ACCESS_LEVELS.map(level => <option key={level} value={level}>{ACCESS_LEVEL_LABELS[level]}</option>)}</select></label><label className="af-command-check"><input type="checkbox" checked={permissionApproval} onChange={event => setPermissionApproval(event.target.checked)} />执行计划前先确认</label></>}
+        {commandDialog === 'model' && <label>模型 ID<input autoFocus list="af-model-choices" value={commandDraft} onChange={event => setCommandDraft(event.target.value)} placeholder="输入模型 ID" /><datalist id="af-model-choices">{modelChoices.map(name => <option value={name} key={name} />)}</datalist><small>使用当前模型服务中可用的模型 ID。</small></label>}
+        <div className="af-command-dialog-actions"><button type="button" onClick={() => setCommandDialog(null)}>取消</button><button type="submit" className="primary" disabled={busy || ((commandDialog === 'goal' || commandDialog === 'model') && !commandDraft.trim()) || (commandDialog === 'feedback' && !feedbackRating && !commandDraft.trim())}>保存</button></div>
+      </form>
+    </div>}
+  </div>
+}

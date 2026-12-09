@@ -1,5 +1,6 @@
 """Document parsing, chunking, and local full-text retrieval."""
 
+import hashlib
 import io
 import json
 import os
@@ -96,10 +97,15 @@ def add_document(folder_id, name, content, access_level="public"):
     body = "\n".join(text for _, text in parts)
     if not body.strip():
         raise ValueError("No extractable text found")
+    content_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    existing = store.one("SELECT id FROM documents WHERE content_hash=?", (content_hash,))
+    if existing:
+        return existing["id"]  # content-addressed dedup
     doc_id = store.new_id()
     with store.db() as c:
-        c.execute("INSERT INTO documents(id,folder_id,name,body,access_level) VALUES(?,?,?,?,?)",
-                  (doc_id, folder_id, name, body, access_level))
+        c.execute("INSERT INTO documents(id,folder_id,name,body,access_level,content_hash) "
+                  "VALUES(?,?,?,?,?,?)",
+                  (doc_id, folder_id, name, body, access_level, content_hash))
         for location, text in parts:
             for offset in range(0, len(text), 800):
                 chunk = text[offset:offset + 1000].strip()

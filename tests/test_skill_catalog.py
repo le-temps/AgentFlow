@@ -23,6 +23,20 @@ class SkillCatalogTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 skill_catalog.read("../example-skill", root)
 
+    def test_catalog_parses_when_to_use(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill_dir = root / "doc-skill"
+            skill_dir.mkdir()
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: doc-skill\ndescription: Read docs.\nwhenToUse: 当需要查文档时使用\n---\n\nBody.\n",
+                encoding="utf-8")
+            skills = skill_catalog.discover(root)
+            self.assertEqual(skills[0].when_to_use, "当需要查文档时使用")
+            self.assertIn("当需要查文档时使用", skill_catalog.prompt_catalog(skills))
+            self.assertEqual(skill_catalog.read("doc-skill", root)["when_to_use"],
+                             "当需要查文档时使用")
+
 
 if __name__ == "__main__":
     unittest.main()

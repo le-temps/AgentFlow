@@ -1,0 +1,14 @@
+{
+  "name": "agentflow-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AgentFlow desktop shell",
+  "main": "main.cjs",
+  "scripts": {
+    "prestart": "npm --prefix ../frontend run build",
+    "start": "node launch.cjs"
+  },
+  "devDependencies": {
+    "electron": "44.11.5"
+  }
+}

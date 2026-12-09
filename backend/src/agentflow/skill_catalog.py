@@ -14,6 +14,13 @@ class Skill:
     name: str
     description: str
     path: Path
+    when_to_use: str = ""
+
+
+def _field(fields: str, key: str) -> str:
+    """Extract one scalar frontmatter field (camelCase or snake_case)."""
+    match = re.search(rf"(?m)^{key}:\s*(.+?)\s*$", fields)
+    return match.group(1).strip() if match else ""
 
 
 def discover(root: Path = ROOT) -> list[Skill]:
@@ -34,10 +41,11 @@ def discover(root: Path = ROOT) -> list[Skill]:
         if len(parts) < 3:
             continue
         fields = parts[1]
-        name = re.search(r"(?m)^name:\s*(.+?)\s*$", fields)
-        description = re.search(r"(?m)^description:\s*(.+?)\s*$", fields)
-        if name and description and name.group(1).strip() == directory.name:
-            skills.append(Skill(directory.name, description.group(1).strip()[:500], path))
+        name = _field(fields, "name")
+        description = _field(fields, "description")
+        when_to_use = _field(fields, "whenToUse") or _field(fields, "when_to_use")
+        if name and description and name == directory.name:
+            skills.append(Skill(directory.name, description[:500], path, when_to_use[:500]))
     return sorted(skills, key=lambda skill: skill.name)
 
 
@@ -48,6 +56,7 @@ def read(name: str, root: Path = ROOT) -> dict:
     if skill is None:
         raise ValueError(f"Unknown skill: {name}")
     return {"name": skill.name, "description": skill.description,
+            "when_to_use": skill.when_to_use,
             "instructions": skill.path.read_text(encoding="utf-8"),
             "resource_base": str(skill.path.parent)}
 
@@ -55,7 +64,10 @@ def read(name: str, root: Path = ROOT) -> dict:
 def prompt_catalog(skills: list[Skill]) -> str:
     if not skills:
         return ""
-    entries = "\n".join(f"- {skill.name}: {skill.description}" for skill in skills)
+    entries = "\n".join(
+        f"- {skill.name}: {skill.description}"
+        + (f"（适用：{skill.when_to_use}）" if skill.when_to_use else "")
+        for skill in skills)
     return ("\nAvailable skills (summaries only):\n" + entries +
             "\nIf a skill is relevant or named by the user, call read_skill for its instructions. "
             "Do not infer instructions from its summary.")

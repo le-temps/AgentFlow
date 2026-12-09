@@ -31,7 +31,7 @@ class ApprovalTest(unittest.TestCase):
             {"type": "object", "properties": {"content": {"type": "string"}},
              "required": ["content"], "additionalProperties": False},
             lambda _args: {"ok": True}, effect="write"))
-        self.assertNotIn("save_note", [tool["name"] for tool in registry.schemas()])
+        self.assertIn("save_note", [tool["name"] for tool in registry.schemas()])
         self.assertEqual(registry.execute("save_note", json.dumps({"content": "x"})), {"ok": True})
         self.assertEqual(decisions, [("save_note", "write")])
 
@@ -54,7 +54,7 @@ class ApprovalTest(unittest.TestCase):
     def test_save_note_requires_user_approval_end_to_end(self):
         store.run("INSERT INTO tasks(id,goal,status) VALUES('t','g','completed')")
         registry = engine._personal_tools("t", "public")
-        self.assertNotIn("save_note", [tool["name"] for tool in registry.schemas()])
+        self.assertIn("save_note", [tool["name"] for tool in registry.schemas()])
         result = {}
 
         def approve_later():

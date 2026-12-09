@@ -1,16 +1,41 @@
 export type Folder = { id: string; name: string; parent_id: string | null }
-export type Document = { id: string; name: string; folder_id: string | null; created_at: string }
-export type TaskSummary = { id: string; goal: string; status: string; created_at: string }
-export type Task = TaskSummary & { plan: string[]; result: string; cursor: number; messages: { role: string; body: string }[] }
+export type Document = { id: string; name: string; folder_id: string | null; access_level: string; created_at: string }
+export type Workspace = { id: string; name: string; path: string | null; created_at: string }
+export type TaskSummary = { id: string; goal: string; status: string; mode: string; route: string; workspace_id: string; created_at: string }
+export type Task = TaskSummary & { plan: string[]; result: string; cursor: number; access_level: string; permission_mode: 'read_only' | 'ask' | 'full'; plan_approval_required: number; model_name: string | null; conversation_summary: string; messages: { role: string; body: string }[] }
 export type TraceEvent = { id: number; kind: string; payload: string; created_at: string }
+export type Approval = { id: string; task_id: string; tool: string; effect: string; arguments: string; decision: string | null; created_at: string }
+
+export const ACCESS_LEVELS = ['public', 'internal', 'confidential', 'secret'] as const
+export const ACCESS_LEVEL_LABELS: Record<string, string> = {
+  public: '公开', internal: '内部', confidential: '机密', secret: '绝密',
+}
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api${path}`, init)
-  if (!response.ok) {
-    const body = await response.text()
-    throw new Error(body.slice(0, 240) || `HTTP ${response.status}`)
+  const attempts = !init?.method || init.method.toUpperCase() === 'GET' ? 3 : 1
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    let response: Response
+    try {
+      response = await fetch(`/api${path}`, init)
+    } catch (error) {
+      if (attempt + 1 < attempts) {
+        await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1)))
+        continue
+      }
+      if (error instanceof TypeError) throw new Error('无法连接本地服务，请稍后重试。')
+      throw error
+    }
+    if (!response.ok && response.status === 503 && attempt + 1 < attempts) {
+      await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1)))
+      continue
+    }
+    if (!response.ok) {
+      const body = await response.text()
+      throw new Error(body.slice(0, 240) || `HTTP ${response.status}`)
+    }
+    return response.json() as Promise<T>
   }
-  return response.json() as Promise<T>
+  throw new Error('无法连接本地服务，请稍后重试。')
 }
 
 export const json = (method: string, body: unknown): RequestInit => ({
@@ -20,5 +45,9 @@ export const json = (method: string, body: unknown): RequestInit => ({
 export const getFolders = () => api<Folder[]>('/folders')
 export const getDocuments = () => api<Document[]>('/documents')
 export const getTasks = () => api<TaskSummary[]>('/tasks')
+export const getWorkspaces = () => api<Workspace[]>('/workspaces')
 export const getTask = (id: string) => api<Task>(`/tasks/${id}`)
 export const getEvents = (id: string) => api<TraceEvent[]>(`/tasks/${id}/events`)
+export const getApprovals = (id: string) => api<Approval[]>(`/tasks/${id}/approvals`)
+export const approveTool = (id: string, approvalId: string, decision: 'approved' | 'denied') =>
+  api(`/tasks/${id}/approve-tool`, json('POST', { approval_id: approvalId, decision }))

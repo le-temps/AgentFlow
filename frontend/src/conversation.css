@@ -1,0 +1,86 @@
+.af-main-tabs {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  min-height: 43px;
+  border-bottom: 1px solid #edf0eb;
+  padding: 0 32px;
+}
+.af-main-tabs button {
+  align-self: stretch;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: #8b968e;
+  font-size: 12px;
+  padding: 0 3px;
+}
+.af-main-tabs button.active { color: #3c704e; border-bottom-color: #5b8664; font-weight: 700; }
+.af-main-tabs button span { color: #a2aca3; margin-left: 4px; font-size: 10px; }
+.af-main-tabs small { margin-left: auto; color: #9da8a0; font-size: 10px; }
+.af-trace-scroll { flex: 1; min-height: 0; overflow: auto; padding: 22px 30px; }
+.af-trace-summary { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 20px; }
+.af-trace-summary span { background: #f2f6f1; color: #66816a; padding: 7px 10px; border-radius: 7px; font-size: 11px; }
+.af-trace-row { display: grid; grid-template-columns: 70px 96px minmax(0,1fr); align-items: start; gap: 12px; padding: 11px 4px; border-bottom: 1px solid #f0f2ef; font-size: 11px; }
+.af-trace-time { color: #a3ada5; font-variant-numeric: tabular-nums; }
+.af-trace-kind { color: #617d69; font-weight: 700; }
+.af-trace-detail { color: #5e6b62; overflow-wrap: anywhere; }
+.af-trace-tree { display: flex; flex-direction: column; gap: 2px; border-left: 2px solid #eef1ee; padding-left: 14px; }
+.af-trace-turn { display: flex; align-items: center; gap: 8px; padding: 14px 2px 8px; color: #3c704e; font-weight: 700; font-size: 12px; border-top: 1px solid #edf0eb; }
+.af-trace-turn:first-child { border-top: 0; padding-top: 2px; }
+.af-trace-turn-badge { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: #3c704e; color: #fff; font-size: 11px; flex: none; }
+.af-trace-turn small { color: #a3ada5; font-weight: 400; margin-left: auto; font-variant-numeric: tabular-nums; }
+.af-trace-route, .af-trace-worker { display: flex; align-items: center; gap: 8px; padding: 8px 4px; font-size: 12px; color: #5e6b62; }
+.af-trace-route strong, .af-trace-worker strong { color: #3c704e; }
+.af-trace-route small { color: #a3ada5; margin-left: 4px; }
+.af-trace-marker { display: flex; align-items: center; gap: 8px; padding: 7px 4px; font-size: 12px; color: #5e6b62; }
+.af-trace-marker strong { font-weight: 600; }
+.af-trace-marker small { color: #9aa49d; margin-left: 4px; overflow-wrap: anywhere; }
+.af-trace-marker-dot { width: 8px; height: 8px; border-radius: 50%; background: #c4cec7; flex: none; }
+.af-trace-marker.ok .af-trace-marker-dot { background: #4ac495; }
+.af-trace-marker.warn .af-trace-marker-dot { background: #f1bd66; }
+.af-trace-marker.error .af-trace-marker-dot { background: #f27474; }
+.af-trace-marker.error strong { color: #c0392b; }
+.af-trace-marker.warn strong { color: #98630e; }
+
+.af-call { border: 1px solid #edf0eb; border-radius: 8px; background: #fff; margin: 3px 0; }
+.af-call-head { display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px 12px; border: 0; background: transparent; text-align: left; cursor: pointer; font-size: 12px; color: #33465a; }
+.af-call-head:disabled { cursor: default; }
+.af-call-status { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #c4cec7; }
+.af-call-status.run { background: #5ba9ff; }
+.af-call-status.ok { background: #4ac495; }
+.af-call-status.err { background: #f27474; }
+.af-call-role { font-weight: 700; color: #3c704e; }
+.af-call-summary { flex: 1; min-width: 0; color: #617d69; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-call-model { color: #9aa49d; font-size: 11px; }
+.af-call-dur { margin-left: auto; color: #a3ada5; font-size: 11px; font-variant-numeric: tabular-nums; }
+.af-call-chev { color: #a3ada5; flex: none; transition: transform .15s; }
+.af-call-chev.open { transform: rotate(180deg); }
+.af-call-body { border-top: 1px solid #f0f2ef; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+.af-call-io-label { font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: #9aa49d; margin-bottom: 4px; }
+.af-call-io pre { margin: 0; padding: 9px 11px; background: #f7f9f7; border-radius: 6px; font: 11px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #45564c; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; }
+.af-call-io pre.err { background: #fdf3f2; color: #b23a2f; }
+.af-call-source { font-size: 11px; color: #617d69; padding: 4px 0; border-bottom: 1px dashed #edf0eb; overflow-wrap: anywhere; }
+.af-call-source:last-child { border-bottom: 0; }
+.af-trace-plan { border: 1px solid #edf0eb; border-radius: 8px; padding: 10px 12px; margin: 3px 0; background: #fff; }
+.af-trace-plan-head { font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: #9aa49d; margin-bottom: 6px; }
+.af-trace-plan ol { margin: 0; padding-left: 18px; }
+.af-trace-plan li { font-size: 12px; color: #5e6b62; padding: 2px 0; }
+.af-trace-empty { color: #a3ada5; font-size: 12px; padding: 24px 4px; }
+.af-trace-compact { display: flex; flex-direction: column; }
+.af-trace-compact-row { display: flex; align-items: center; gap: 8px; padding: 8px 4px; border-bottom: 1px solid #f0f2ef; font-size: 12px; }
+.af-trace-compact-row strong { color: #3c704e; font-weight: 700; }
+.af-trace-compact-summary { flex: 1; min-width: 0; color: #5e6b62; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-trace-compact-row small { color: #a3ada5; font-variant-numeric: tabular-nums; }
+.af-turn-block { display: flex; flex-direction: column; gap: 2px; padding-bottom: 16px; }
+.af-turn-trace { margin-top: 2px; }
+.af-turn-trace-toggle { display: flex; align-items: center; gap: 7px; width: 100%; padding: 7px 10px; border: 0; background: transparent; border-radius: 6px; cursor: pointer; color: #8b968e; font-size: 11px; }
+.af-turn-trace-toggle:hover { background: #f2f6f1; }
+.af-turn-trace-toggle svg { color: #a3ada5; flex: none; transition: transform .15s; }
+.af-turn-trace-toggle svg.open { transform: rotate(180deg); }
+.af-turn-trace-label { font-weight: 600; color: #617d69; }
+.af-turn-trace-summary { color: #9aa49d; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-turn-trace-count { margin-left: auto; color: #a3ada5; }
+.af-turn-trace-body { padding: 4px 0 4px 10px; display: flex; flex-direction: column; gap: 2px; }
+
+@media(max-width:650px) { .af-main-tabs { padding: 0 18px; }.af-trace-scroll { padding: 15px; } }

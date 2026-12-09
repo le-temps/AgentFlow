@@ -1,14 +1,31 @@
 import asyncio
+import io
 import json
+import os
+import uuid
+import zipfile
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from agentflow import engine, knowledge, store, worker_jobs
+from agentflow import compaction, dsh_bridge, dsh_client_modules, dsh_host, engine, goal as goal_domain, knowledge, python_harness, schedule, store, worker_jobs, workspace
+
+
+async def _run_schedules():
+    while True:
+        try:
+            for item in schedule.due():
+                task_id = engine.create(item["prompt"], mode="agent")
+                schedule.claim(item["id"], item["next_run_at"], task_id)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Scheduled task dispatch failed")
+        await asyncio.sleep(15)
 
 
 @asynccontextmanager
@@ -17,18 +34,43 @@ async def lifespan(_app):
     store.run("UPDATE tasks SET status='paused' WHERE status='running'")
     store.run("UPDATE worker_jobs SET status='interrupted',updated_at=CURRENT_TIMESTAMP "
               "WHERE status IN ('queued','running')")
-    yield
+    dsh.load_sessions()
+    scheduler = asyncio.create_task(_run_schedules())
+    try:
+        yield
+    finally:
+        scheduler.cancel()
+        try:
+            await scheduler
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="AgentFlow", version="0.1.0", lifespan=lifespan)
 
-WEB = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+dsh = dsh_host.DshHost(cwd=str(Path.cwd()))
+dsh._run_prompt = dsh_bridge.make_run_prompt(dsh)
+dsh._run_worker = dsh._run_prompt
+dsh._build_tools = lambda session_id: engine._personal_tools(session_id, "public")
+engine._dsh_worker_wakeup = dsh.schedule_worker_result
+_OWN_WEB = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+_DSH_DIST = os.getenv("AGENTFLOW_DSH_DIST") or str(dsh_client_modules.DSH_ROOT / "apps" / "web" / "dist")
+_SERVING_DSH = bool(_DSH_DIST) and Path(_DSH_DIST).is_dir()
+WEB = Path(_DSH_DIST) if _SERVING_DSH else _OWN_WEB
 if (WEB / "assets").exists():
     app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")
+if (_OWN_WEB / "assets").exists():
+    app.mount("/agentflow/assets", StaticFiles(directory=_OWN_WEB / "assets"), name="agentflow-assets")
+
 
 def _check_level(level: str) -> None:
     if level not in knowledge.ACCESS_LEVELS:
         raise HTTPException(422, f"Unknown access level: {level}")
+
+
+def _check_model_name(name: str | None) -> None:
+    if name is not None and (not name.strip() or len(name) > 120 or any(ord(ch) < 32 for ch in name)):
+        raise HTTPException(422, "Model name must be 1–120 printable characters")
 
 
 class Name(BaseModel):
@@ -45,6 +87,25 @@ class Goal(BaseModel):
     require_plan_approval: bool = False
     access_level: str = "public"
     mode: str = "auto"
+    workspace_id: str = "agentflow"
+    model_name: str | None = None
+    permission_mode: str = "ask"
+
+
+class WorkspaceInput(BaseModel):
+    name: str
+    path: str
+
+
+class ScheduleInput(BaseModel):
+    title: str
+    prompt: str
+    run_at: str
+    repeat: str = "once"
+
+
+class ScheduleAction(BaseModel):
+    action: str
 
 
 class PlanDecision(BaseModel):
@@ -60,12 +121,120 @@ class RerouteInput(BaseModel):
 def index():
     if not (WEB / "index.html").exists():
         raise HTTPException(503, "Frontend not built. Run scripts/start.py")
+    if _SERVING_DSH:
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        graph = dsh_client_modules.compose_graph()
+        html = dsh_client_modules.inject_manifest(html, graph)
+        return HTMLResponse(html)
     return FileResponse(WEB / "index.html")
+
+
+@app.get("/agentflow/")
+def agentflow_panel():
+    """Render the existing AgentFlow workspace inside DSH's central panel."""
+    index_path = _OWN_WEB / "index.html"
+    if not index_path.is_file():
+        raise HTTPException(503, "AgentFlow frontend not built. Run npm run build in frontend/")
+    html = index_path.read_text(encoding="utf-8").replace('"/assets/', '"/agentflow/assets/')
+    compact = "<style>.af-rail{display:none!important}.af-frame{width:100%}</style>"
+    return HTMLResponse(html.replace("</head>", compact + "</head>"))
+
+
+@app.get("/desktop/")
+def desktop_workspace():
+    """Serve AgentFlow's own complete UI inside its Electron host."""
+    index_path = _OWN_WEB / "index.html"
+    if not index_path.is_file():
+        raise HTTPException(503, "AgentFlow frontend not built. Run npm run build in frontend/")
+    html = index_path.read_text(encoding="utf-8").replace('"/assets/', '"/agentflow/assets/')
+    return HTMLResponse(html)
+
+
+@app.get("/plugins/")
+def serve_combo(request: Request):
+    if not _SERVING_DSH:
+        raise HTTPException(404)
+    source = request.url.query.split("&rev=", 1)[0].lstrip("?")
+    if not source.endswith("/client.js"):
+        raise HTTPException(404)
+    path = dsh_client_modules.bundle_path(source[:-len("/client.js")])
+    if path is None:
+        raise HTTPException(404)
+    return FileResponse(path, media_type="text/javascript")
+
+
+@app.get("/plugins/{pkg_path:path}")
+def serve_bundle(pkg_path: str):
+    if not _SERVING_DSH or "/" not in pkg_path:
+        raise HTTPException(404)
+    pkg_name, file_name = pkg_path.rsplit("/", 1)
+    path = dsh_client_modules.bundle_path(pkg_name, file_name)
+    if path is None:
+        raise HTTPException(404)
+    return FileResponse(path, media_type="text/javascript")
+
+
+@app.get("/favicon.svg")
+def favicon():
+    path = WEB / "favicon.svg"
+    return FileResponse(path) if path.exists() else HTTPException(404)
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    path = WEB / "manifest.webmanifest"
+    return FileResponse(path) if path.exists() else HTTPException(404)
 
 
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/api/workspace")
+def workspace_info():
+    return workspace.info()
+
+
+@app.get("/api/workspaces")
+def workspaces():
+    return workspace.list_workspaces()
+
+
+@app.post("/api/workspaces")
+def create_workspace(data: WorkspaceInput):
+    try:
+        return workspace.create(data.name, data.path)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/plugins")
+def plugins():
+    registry = engine._personal_tools("catalog", "public")
+    return [{"name": tool.name, "description": tool.description,
+             "effect": tool.effect} for tool in registry._tools.values()]
+
+
+@app.get("/api/schedules")
+def schedules():
+    return schedule.list_schedules()
+
+
+@app.post("/api/schedules")
+def add_schedule(data: ScheduleInput):
+    try:
+        return schedule.create_desktop(data.title, data.prompt, data.run_at, data.repeat)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/schedules/{schedule_id}/action")
+def schedule_action(schedule_id: str, data: ScheduleAction):
+    try:
+        return schedule.edit(schedule_id, data.action)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.get("/api/folders")
@@ -148,15 +317,28 @@ def search(q: str):
 
 @app.get("/api/tasks")
 def tasks():
-    return store.rows("SELECT id,goal,status,mode,route,created_at FROM tasks ORDER BY created_at DESC")
+    return store.rows("SELECT id,goal,status,mode,route,workspace_id,created_at FROM tasks ORDER BY created_at DESC")
+
+
+@app.get("/api/models")
+def models():
+    current = os.getenv("AGENTFLOW_MODEL_NAME", "gpt-4o-mini")
+    configured = [name.strip() for name in os.getenv("AGENTFLOW_MODEL_CHOICES", "").split(",") if name.strip()]
+    return {"current": current, "choices": list(dict.fromkeys([current, *configured]))}
 
 
 @app.post("/api/tasks")
 def create_task(data: Goal):
     _check_level(data.access_level)
+    _check_model_name(data.model_name)
+    if data.permission_mode not in {"read_only", "ask", "full"}:
+        raise HTTPException(422, "Unknown permission mode")
     if data.mode not in {"auto", "agent", "chat", "task"}:
         raise HTTPException(422, "Unknown mode")
-    return {"id": engine.create(data.goal, data.require_plan_approval, data.access_level, data.mode)}
+    if not store.one("SELECT id FROM workspaces WHERE id=?", (data.workspace_id,)):
+        raise HTTPException(422, "Unknown workspace")
+    return {"id": engine.create(data.goal, data.require_plan_approval, data.access_level,
+                                 data.mode, data.workspace_id, data.model_name, data.permission_mode)}
 
 
 @app.get("/api/tasks/{task_id}")
@@ -165,6 +347,118 @@ def get_task(task_id: str):
     if not item:
         raise HTTPException(404)
     return item
+
+
+@app.get("/api/tasks/{task_id}/goal")
+def get_goal(task_id: str):
+    if not store.task(task_id):
+        raise HTTPException(404)
+    return goal_domain.get(task_id)
+
+
+@app.put("/api/tasks/{task_id}/goal")
+def set_goal(task_id: str, data: dict):
+    if not store.task(task_id):
+        raise HTTPException(404)
+    action = str(data.get("action") or "edit")
+    current = goal_domain.get(task_id)
+    try:
+        if current is None:
+            if action != "edit":
+                raise ValueError("Create a goal before changing its phase")
+            result = goal_domain.create(task_id, str(data.get("objective") or ""))
+        else:
+            result = goal_domain.update(task_id, current["id"], current["revision"], action,
+                                        objective=data.get("objective"),
+                                        blocked_reason=data.get("blocked_reason"))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    store.event(task_id, "goal_updated", {"objective": result["objective"], "phase": result["phase"]})
+    return result
+
+
+@app.patch("/api/tasks/{task_id}/permissions")
+def set_task_permissions(task_id: str, data: dict):
+    item = store.task(task_id)
+    if not item:
+        raise HTTPException(404)
+    if item["status"] in {"queued", "running"}:
+        raise HTTPException(409, "Wait for the current turn to finish")
+    level = data.get("access_level", item["access_level"])
+    approval = data.get("require_plan_approval", bool(item["plan_approval_required"]))
+    permission_mode = data.get("permission_mode", item.get("permission_mode", "ask"))
+    _check_level(level)
+    if not isinstance(approval, bool):
+        raise HTTPException(422, "require_plan_approval must be a boolean")
+    if permission_mode not in {"read_only", "ask", "full"}:
+        raise HTTPException(422, "Unknown permission mode")
+    store.run("UPDATE tasks SET access_level=?,plan_approval_required=?,permission_mode=? WHERE id=?",
+              (level, int(approval), permission_mode, task_id))
+    store.event(task_id, "permissions_updated", {"access_level": level,
+                                                 "require_plan_approval": approval,
+                                                 "permission_mode": permission_mode})
+    return {"access_level": level, "require_plan_approval": approval,
+            "permission_mode": permission_mode}
+
+
+@app.put("/api/tasks/{task_id}/model")
+def set_task_model(task_id: str, data: dict):
+    item = store.task(task_id)
+    if not item:
+        raise HTTPException(404)
+    if item["status"] in {"queued", "running"}:
+        raise HTTPException(409, "Wait for the current turn to finish")
+    name = data.get("model_name")
+    if not isinstance(name, str):
+        raise HTTPException(422, "model_name must be a string")
+    _check_model_name(name)
+    store.run("UPDATE tasks SET model_name=? WHERE id=?", (name.strip(), task_id))
+    store.event(task_id, "model_changed", {"model_name": name.strip()})
+    return {"model_name": name.strip()}
+
+
+@app.post("/api/tasks/{task_id}/compact")
+def compact_task(task_id: str):
+    item = store.task(task_id)
+    if not item:
+        raise HTTPException(404)
+    if item["status"] in {"queued", "running"}:
+        raise HTTPException(409, "Wait for the current turn to finish")
+    messages = item["messages"]
+    summary_through = max(0, min(int(item.get("conversation_summary_through") or 0), len(messages)))
+    pending = messages[summary_through:]
+    if len(pending) <= 2:
+        return {"compacted": False, "summary": item["conversation_summary"]}
+    summary, recent = compaction.compact(
+        python_harness.OpenAIModelGateway(item.get("model_name")), pending,
+        item["conversation_summary"], keep_recent=2)
+    next_through = len(messages) - len(recent)
+    store.run("UPDATE tasks SET conversation_summary=?,conversation_summary_through=? WHERE id=?",
+              (summary, next_through, task_id))
+    store.event(task_id, "context_compacted", {"message_count": next_through, "summary_length": len(summary)})
+    return {"compacted": True, "summary": summary}
+
+
+@app.get("/api/tasks/{task_id}/export")
+def export_task(task_id: str):
+    item = store.task(task_id)
+    if not item:
+        raise HTTPException(404)
+    events = store.rows("SELECT id,kind,payload,created_at FROM events WHERE task_id=? ORDER BY id", (task_id,))
+    transcript = [f"# {item['goal']}", ""]
+    for message in item["messages"]:
+        transcript.extend([f"## {'用户' if message['role'] == 'user' else '助手' if message['role'] == 'assistant' else message['role']}", "", message["body"], ""])
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zipped:
+        zipped.writestr("conversation.md", "\n".join(transcript))
+        zipped.writestr("events.json", json.dumps(events, ensure_ascii=False, indent=2))
+        zipped.writestr("metadata.json", json.dumps({"id": item["id"], "goal": item["goal"],
+                                                     "status": item["status"], "model_name": item.get("model_name"),
+                                                     "conversation_summary": item["conversation_summary"]},
+                                                    ensure_ascii=False, indent=2))
+    archive.seek(0)
+    return StreamingResponse(archive, media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="agentflow-{task_id}.zip"'})
 
 
 @app.get("/api/tasks/{task_id}/events")
@@ -198,6 +492,57 @@ def approve_tool(task_id: str, data: dict):
         raise HTTPException(404, "Approval not found")
     store.decide_approval(str(approval_id), decision)
     return {"ok": True}
+
+
+@app.post("/api/tasks/{task_id}/answer-questions")
+def answer_questions(task_id: str, data: dict):
+    question_id = data.get("question_id")
+    answers = data.get("answers")
+    if not question_id or not isinstance(answers, list):
+        raise HTTPException(422, "question_id and answers (a list) are required")
+    record = store.one("SELECT id FROM user_questions WHERE id=? AND task_id=?",
+                       (str(question_id), task_id))
+    if not record:
+        raise HTTPException(404, "Question set not found")
+    store.submit_user_answers(str(question_id), answers)
+    return {"ok": True}
+
+
+@app.post("/api/tasks/{task_id}/feedback")
+def record_feedback(task_id: str, data: dict):
+    rating = data.get("rating")
+    comment = data.get("comment")
+    if rating not in {None, "positive", "negative"}:
+        raise HTTPException(422, "rating must be 'positive' or 'negative'")
+    if comment is not None and not isinstance(comment, str):
+        raise HTTPException(422, "comment must be a string")
+    if not rating and not comment:
+        raise HTTPException(422, "rating or comment is required")
+    return store.record_feedback(task_id, rating, comment)
+
+
+@app.get("/api/settings")
+def list_settings():
+    return store.setting_list()
+
+
+@app.put("/api/settings/{key}")
+def set_setting(key: str, data: dict):
+    if "value" not in data:
+        raise HTTPException(422, "value is required")
+    return store.setting_set(key, data["value"])
+
+
+@app.get("/api/credentials")
+def list_credentials():
+    return store.credential_list()
+
+
+@app.put("/api/credentials/{name}")
+def set_credential(name: str, data: dict):
+    if "value" not in data or not isinstance(data["value"], str):
+        raise HTTPException(422, "string value is required")
+    return store.credential_set(name, data["value"])
 
 
 @app.get("/api/tasks/{task_id}/stream")
@@ -259,3 +604,98 @@ def message(task_id: str, data: Goal):
         return engine.receive_message(task_id, data.goal, data.mode)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api")
+async def dsh_rpc(request: Request):
+    body = await request.json()
+    result = dsh.dispatch(str(body.get("method") or ""), body.get("payload"))
+    return {"type": "server-response", "rpcId": body.get("rpcId"), "result": result}
+
+
+@app.post("/api/{namespace}/{method}")
+async def dsh_gateway_rpc(namespace: str, method: str, request: Request):
+    """DSH's browser carrier posts each Remote method at /api/<namespace>/<method>."""
+    body = await request.json()
+    args = (body.get("payload") or {}).get("args") or {}
+    payload = args.get("request", args) if isinstance(args, dict) else args
+    result = dsh.dispatch(f"{namespace}.{method}", payload)
+    return {"type": "server-response", "rpcId": body.get("rpcId"), "result": result}
+
+
+class _WsBridge:
+    """Give the thread-based DshHost a sync `send_text` over an async WebSocket."""
+
+    def __init__(self, ws: WebSocket, loop):
+        self._ws = ws
+        self._loop = loop
+
+    def send_text(self, text: str) -> None:
+        asyncio.run_coroutine_threadsafe(self._ws.send_text(text), self._loop)
+
+
+@app.websocket("/api/events.mux")
+async def dsh_mux(ws: WebSocket):
+    await ws.accept()
+    bridge = _WsBridge(ws, asyncio.get_running_loop())
+    dsh.subscribe(bridge)
+    try:
+        while True:
+            await ws.receive_text()
+    except Exception:
+        pass
+    finally:
+        dsh.unsubscribe(bridge)
+
+
+@app.websocket("/api/remote.mux")
+async def dsh_remote_mux(ws: WebSocket):
+    """Answer DSH's multiplexed stream handshake and opening snapshots."""
+    await ws.accept()
+    bridge = _WsBridge(ws, asyncio.get_running_loop())
+    registered_streams: list[str] = []
+    try:
+        while True:
+            try:
+                frame = await ws.receive_json()
+            except Exception:
+                break
+            if frame.get("type") != "open":
+                continue
+            stream_id = frame.get("streamId")
+            endpoint = frame.get("endpoint")
+            if not isinstance(stream_id, str) or not stream_id:
+                continue
+            if endpoint == "$events":
+                client_id = dsh.register_remote_client(stream_id, bridge)
+                registered_streams.append(stream_id)
+                value = {"type": "ready", "clientId": client_id,
+                         "host": {"home": str(Path.home())}}
+            elif endpoint == "workspace/follow":
+                now = datetime.now(timezone.utc).isoformat()
+                workspace = {"workspaceId": "agentflow", "path": str(Path.cwd()),
+                             "title": "AgentFlow", "sessionIds": list(dsh.sessions),
+                             "createdAt": now, "updatedAt": now}
+                value = {"type": "baseline", "value": {"items": [workspace],
+                         "archivedSessionIds": [], "pinnedSessionIds": []}}
+            elif endpoint == "session/control":
+                value = {"type": "baseline", "value": {"projections": {}}}
+            else:
+                await ws.send_json({"type": "error", "streamId": stream_id,
+                                    "error": {"code": "gateway/not-found",
+                                              "message": f"Unsupported stream: {endpoint}", "details": {}}})
+                continue
+            await ws.send_json({"type": "item", "streamId": stream_id, "value": value})
+    finally:
+        for stream_id in registered_streams:
+            dsh.unregister_remote_client(stream_id)
+
+
+@app.websocket("/api/events.host")
+async def dsh_host_stream(ws: WebSocket):
+    await ws.accept()
+    try:
+        while True:
+            await ws.receive_text()
+    except Exception:
+        pass
