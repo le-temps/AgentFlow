@@ -2,7 +2,7 @@
 
 import pytest
 
-from agentflow import shell
+from agentflow.infra import shell
 
 
 def test_run_echo():

@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from agentflow import store, workspace
+from agentflow.infra import workspace
+
+from agentflow.persistence import store
 from agentflow.app import app
 
 

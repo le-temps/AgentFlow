@@ -38,6 +38,7 @@ backend-run.log
 pytest-of-*/
 agentflow-staged-*/
 tmp*/
+.ppt-work/
 
 # Desktop runtime artifacts
 desktop/data/

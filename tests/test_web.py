@@ -2,7 +2,7 @@
 
 import pytest
 
-from agentflow import web
+from agentflow.adapters import web
 
 
 class _FakeResponse:

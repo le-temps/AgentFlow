@@ -3,7 +3,9 @@
 import tempfile
 from pathlib import Path
 
-from agentflow import agent_instructions, context
+from agentflow.infra import context
+
+from agentflow.workflow import agent_instructions
 
 
 def test_load_reads_bounded_instructions():

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from pypdf import PdfWriter
 
-from agentflow import knowledge
+from agentflow.retrieval import knowledge
 
 
 class PDFParseTest(unittest.TestCase):

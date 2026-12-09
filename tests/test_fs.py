@@ -1,6 +1,6 @@
 """Filesystem tool tests."""
 
-from agentflow import fs
+from agentflow.infra import fs
 
 
 def test_list_dir(tmp_path):

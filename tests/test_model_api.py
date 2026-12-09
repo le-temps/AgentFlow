@@ -6,7 +6,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from agentflow import engine
+from agentflow.runtime import gateway
 
 
 class ModelAPITest(unittest.TestCase):
@@ -17,9 +17,9 @@ class ModelAPITest(unittest.TestCase):
         ]}
         settings = {"AGENTFLOW_MODEL_API_KEY": "test-key", "AGENTFLOW_MODEL_BASE_URL": "https://example.test/v1",
                     "AGENTFLOW_MODEL_NAME": "test-model", "AGENTFLOW_MODEL_API_STYLE": "responses"}
-        with patch.dict(os.environ, settings), patch.object(engine.urllib.request, "urlopen",
+        with patch.dict(os.environ, settings), patch.object(gateway.urllib.request, "urlopen",
                                                   return_value=io.BytesIO(json.dumps(body).encode())) as opened:
-            self.assertEqual(engine.model("hello"), "OK")
+            self.assertEqual(gateway.model("hello"), "OK")
         request = opened.call_args.args[0]
         self.assertEqual(request.full_url, "https://example.test/v1/responses")
         self.assertEqual(json.loads(request.data)["model"], "test-model")
@@ -31,8 +31,8 @@ class ModelAPITest(unittest.TestCase):
         pieces = []
         with patch.dict(os.environ, {"AGENTFLOW_MODEL_API_KEY": "test-key",
                                    "AGENTFLOW_MODEL_API_STYLE": "responses"}), patch.object(
-                engine.urllib.request, "urlopen", return_value=io.BytesIO(lines)):
-            self.assertEqual(engine.model("hello", on_delta=pieces.append), "OK")
+                gateway.urllib.request, "urlopen", return_value=io.BytesIO(lines)):
+            self.assertEqual(gateway.model("hello", on_delta=pieces.append), "OK")
         self.assertEqual(pieces, ["O", "K"])
 
 

@@ -4,7 +4,7 @@ import io
 
 from PIL import Image, ImageDraw, ImageFont
 
-from agentflow import knowledge
+from agentflow.retrieval import knowledge
 
 image = Image.new("RGB", (1400, 500), "white")
 draw = ImageDraw.Draw(image)

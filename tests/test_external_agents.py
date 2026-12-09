@@ -7,7 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agentflow import engine, external_agents
+from agentflow import engine
+
+from agentflow.delegation import external_agents
 
 
 class ExternalAgentsTest(unittest.TestCase):
@@ -24,9 +26,12 @@ class ExternalAgentsTest(unittest.TestCase):
                 return SimpleNamespace(returncode=0, stderr="")
 
             with patch.object(external_agents.subprocess, "run", side_effect=fake_run):
-                answer = external_agents.run_codex("abc123", "Review this task", ["codex-bin"])
+                answer = external_agents.run_codex("abc123", "Review this task", ["codex-bin"],
+                                                   source_root=Path(directory))
         self.assertEqual(answer, "Reviewed the task.")
         self.assertIn("read-only", observed["argv"])
+        self.assertEqual(observed["argv"][observed["argv"].index("-C") + 1],
+                         str(Path(directory).resolve()))
         self.assertEqual(observed["kwargs"]["input"], "Review this task")
         self.assertFalse(observed["kwargs"]["shell"])
         self.assertNotIn("AGENTFLOW_MODEL_API_KEY", observed["kwargs"]["env"])

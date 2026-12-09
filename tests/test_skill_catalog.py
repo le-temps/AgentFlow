@@ -4,10 +4,36 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agentflow import skill_catalog
+from agentflow.infra import skill_catalog
 
 
 class SkillCatalogTest(unittest.TestCase):
+    def test_workspace_skill_overrides_shared_skill_and_falls_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            shared = base / "shared"
+            workspace = base / "workspace"
+            local = workspace / ".agents" / "skills"
+            for root, name, body in ((shared, "method", "Shared method"),
+                                     (shared, "shared-only", "Shared only"),
+                                     (local, "method", "Local method")):
+                skill_dir = root / name
+                skill_dir.mkdir(parents=True, exist_ok=True)
+                (skill_dir / "SKILL.md").write_text(
+                    f"---\nname: {name}\ndescription: {body}\n---\n\n{body}\n",
+                    encoding="utf-8")
+            original = skill_catalog.ROOT
+            try:
+                skill_catalog.ROOT = shared
+                skills = skill_catalog.discover_for_workspace(workspace)
+                self.assertEqual([skill.name for skill in skills], ["method", "shared-only"])
+                self.assertIn("Local method", skill_catalog.read_for_workspace(
+                    "method", workspace)["instructions"])
+                self.assertIn("Shared only", skill_catalog.read_for_workspace(
+                    "shared-only", workspace)["instructions"])
+            finally:
+                skill_catalog.ROOT = original
+
     def test_catalog_exposes_summary_then_loads_instructions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

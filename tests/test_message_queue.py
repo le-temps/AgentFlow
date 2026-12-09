@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agentflow import engine, store
+from agentflow import engine
+
+from agentflow.persistence import store
 
 
 class MessageQueueTest(unittest.TestCase):

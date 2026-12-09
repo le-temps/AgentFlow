@@ -1,0 +1,29 @@
+flowchart TD
+    USER["👤 用户"] -->|自然语言目标 / 审批 / 通知| UI
+
+    subgraph APP["AgentFlow 应用（单进程）"]
+        direction TB
+        UI["Workbench UI<br/>对话 · Trace · 态势/通知"]
+        SR["Supervisor runtime（主管）<br/>拆解 → 路由 → 委派 → 综合 → 续接"]
+        SCH["Scheduler<br/>rrule 周期 + 事件 wake → 打扰判定 → deliver()"]
+        MEM[("Memory store (SQLite)<br/>user_facts · agent_activity · briefs")]
+        KB[("Knowledge base (FTS5)")]
+        UI --> SR
+        SR --> SCH
+        SCH -.->|到期 / 事件| SR
+        SR --> MEM
+        SR --> KB
+    end
+
+    subgraph EXT["外部智能体（隔离工作区 · 默认只读）"]
+        CODEX["Codex CLI"]
+        CLAUDE["Claude Code"]
+        WB["workbuddy"]
+    end
+
+    SR -->|持久会话委派| CODEX
+    SR -->|持久会话委派| CLAUDE
+    SR -->|持久会话委派| WB
+    CODEX -->|结果 / 产物 / 状态| SR
+    CLAUDE -->|结果| SR
+    WB -->|结果| SR

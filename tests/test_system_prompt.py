@@ -1,6 +1,6 @@
 """System-prompt assembly tests."""
 
-from agentflow import system_prompt
+from agentflow.runtime import system_prompt
 
 
 def test_render_prompt_sorts_drops_empty_and_joins():

@@ -1,6 +1,6 @@
 import json
 
-from agentflow import dsh_client_modules
+from agentflow.adapters import dsh_client_modules
 
 
 def test_boot_graph_finds_providers_outside_client_tree(tmp_path, monkeypatch):

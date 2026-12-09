@@ -3,8 +3,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agentflow import time_context
-from agentflow.python_harness import ModelReply, Tool, ToolCall, ToolRegistry, run_turn
+from agentflow.infra import time_context
+from agentflow.runtime.python_harness import ModelReply, Tool, ToolCall, ToolRegistry, run_turn
 
 
 def test_clock_uses_local_date_and_weekday_across_utc_midnight(monkeypatch):

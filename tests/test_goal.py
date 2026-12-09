@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from agentflow import goal, store
+from agentflow.memory import goal
+
+from agentflow.persistence import store
 
 
 def _setup():

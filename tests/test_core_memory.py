@@ -3,7 +3,9 @@
 import tempfile
 from pathlib import Path
 
-from agentflow import python_harness, store
+from agentflow.persistence import store
+
+from agentflow.runtime import python_harness
 
 
 def _setup():

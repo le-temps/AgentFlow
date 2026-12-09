@@ -2,8 +2,8 @@
 
 import pytest
 
-from agentflow import compaction, llm_error
-from agentflow.python_harness import ModelReply, ToolRegistry, derive_history, run_turn_recovering
+from agentflow.runtime import compaction, llm_error
+from agentflow.runtime.python_harness import ModelReply, ToolRegistry, derive_history, run_turn_recovering
 
 
 class _FakeGateway:

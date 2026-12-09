@@ -7,7 +7,13 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from agentflow import dsh_bridge, dsh_host, engine, python_harness, store
+from agentflow import engine
+
+from agentflow.adapters import dsh_bridge, dsh_host
+
+from agentflow.persistence import store
+
+from agentflow.runtime import python_harness
 
 
 def test_dsh_session_keeps_history_tools_and_events_across_restart():

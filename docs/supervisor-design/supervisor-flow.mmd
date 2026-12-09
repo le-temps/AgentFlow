@@ -1,0 +1,17 @@
+sequenceDiagram
+    autonumber
+    participant U as 用户
+    participant S as Supervisor
+    participant M as Memory store
+    participant E as 外部智能体 codex
+    participant N as Scheduler / 通知
+
+    U->>S: 把调研报告做完，脚本让 codex 补全
+    S->>S: 拆解 T1(脚本) / T2(报告)
+    S->>E: 委派 T1（只读工作区）
+    E-->>S: 结果 + 产物 + 打开项
+    S->>M: 写 agent_activity + 抽取 user_facts
+    S->>S: 综合 T1+T2 并验证
+    S-->>U: 汇报（含后续：确认依赖版本）
+    S->>N: 若有阻塞 → 打扰判定
+    N-->>U: 主动通知（决策入口）

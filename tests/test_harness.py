@@ -8,7 +8,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agentflow import engine, harness, knowledge, store
+from agentflow import engine
+
+from agentflow.persistence import store
+
+from agentflow.retrieval import knowledge
+
+from agentflow.runtime import harness
 
 
 class HarnessTest(unittest.TestCase):
@@ -97,6 +103,10 @@ class HarnessTest(unittest.TestCase):
                     break
                 time.sleep(0.02)
         self.assertEqual(state["result"], "4")
+        for _ in range(100):
+            if store.rows("SELECT id FROM events WHERE task_id='parent' AND kind='worker_settled'"):
+                break
+            time.sleep(0.02)
         self.assertTrue(store.rows("SELECT id FROM events WHERE task_id='parent' AND kind='worker_completed'"))
         for _ in range(100):
             if store.rows("SELECT id FROM events WHERE task_id='parent' AND kind='worker_settled'"):
@@ -192,7 +202,8 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(tools.execute("storage_get", json.dumps({"key": "k2"})), "hello")
 
     def test_deliverable_recorded_and_listed(self):
-        store.run("INSERT INTO tasks(id,goal,status) VALUES('dl-task','g','completed')")
+        store.run("INSERT INTO tasks(id,goal,status,permission_mode) "
+                  "VALUES('dl-task','g','completed','full')")
         store.add_deliverable("dl-task", "out/report.docx")
         store.add_deliverable("dl-task", "out/data.csv")
         self.assertEqual(len(store.list_deliverables("dl-task")), 2)
@@ -213,7 +224,9 @@ class HarnessTest(unittest.TestCase):
         self.assertIsNone(store.credential_get("missing"))
         tools = engine._personal_tools("cfg-task", "public")
         self.assertEqual(tools.execute("get_setting", json.dumps({"key": "temperature"})), 0.5)
-        self.assertEqual(tools.execute("get_credential", json.dumps({"name": "api-key"})), "sk-123")
+        self.assertEqual(tools.execute("credential_available", json.dumps({"name": "api-key"})),
+                         {"available": True})
+        self.assertNotIn("get_credential", [tool["name"] for tool in tools.schemas()])
 
 
 if __name__ == "__main__":

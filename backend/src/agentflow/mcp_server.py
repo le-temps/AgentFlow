@@ -5,7 +5,9 @@ from pathlib import Path
 
 from mcp.server import MCPServer
 
-from agentflow import knowledge, store
+from agentflow.persistence import store
+
+from agentflow.retrieval import knowledge
 
 mcp = MCPServer("AgentFlow Knowledge")
 

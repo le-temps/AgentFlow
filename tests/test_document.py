@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from agentflow import document
+from agentflow.retrieval import document
 
 
 def test_read_write_text_roundtrip():

@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from agentflow import schedule, store
+from agentflow.persistence import store
+
+from agentflow.scheduling import schedule
 
 
 def _setup():

@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from agentflow import store, team
+from agentflow.collaboration import team
+
+from agentflow.persistence import store
 
 
 def _setup():

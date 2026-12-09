@@ -3,7 +3,11 @@
 import tempfile
 from pathlib import Path
 
-from agentflow import knowledge, store, workspace
+from agentflow.infra import workspace
+
+from agentflow.persistence import store
+
+from agentflow.retrieval import knowledge
 
 
 def test_add_document_dedups_by_content():

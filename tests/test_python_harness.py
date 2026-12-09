@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from agentflow.python_harness import ModelReply, Tool, ToolCall, ToolOutputError, ToolRegistry, run_turn
+from agentflow.runtime.python_harness import ModelReply, Tool, ToolCall, ToolOutputError, ToolRegistry, run_turn
 
 
 class FakeGateway:

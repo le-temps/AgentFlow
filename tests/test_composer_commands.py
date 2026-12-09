@@ -6,7 +6,9 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from agentflow import engine, store
+from agentflow import engine
+
+from agentflow.persistence import store
 from agentflow.app import app
 
 

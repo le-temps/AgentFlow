@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AgentFlow「主管（Supervisor）」架构设计</title>
+<style>
+  :root { --ink:#1a1a1a; --muted:#666; --line:#ddd; --accent:#0b5cad; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; color: var(--ink); line-height: 1.55; max-width: 880px; margin: 0 auto; padding: 32px 40px; }
+  h1 { font-size: 1.7em; margin: 0 0 4px; }
+  h2 { font-size: 1.25em; border-bottom: 2px solid var(--accent); padding-bottom: 4px; margin-top: 1.6em; }
+  h3 { font-size: 1.05em; margin-top: 1.2em; }
+  .meta { color: var(--muted); font-size: .9em; margin-bottom: 1.4em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: .9em; }
+  th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #f4f6f8; }
+  code { background: #f4f6f8; padding: 1px 4px; border-radius: 3px; font-size: .9em; }
+  .tag { display:inline-block; font-size:.72em; padding:1px 7px; border-radius:9px; margin-right:4px; }
+  .tag.ok { background:#e3f4e4; color:#1a7a2f; }
+  .tag.design { background:#eaf1fb; color:#0b5cad; }
+  .tag.block { background:#fdecea; color:#b02a1f; }
+  .box { border:1px solid var(--line); border-left:4px solid var(--accent); padding:10px 14px; margin:.8em 0; background:#fbfcfe; }
+  .fig { margin: 1.2em 0; padding: 10px; border: 1px solid var(--line); background:#fff; page-break-inside: avoid; }
+  .fig figcaption { font-size:.85em; color:var(--muted); margin-top:6px; }
+  .mermaid { display:flex; justify-content:center; }
+  @media print { body { padding: 0; } }
+</style>
+</head>
+<body>
+
+<h1>AgentFlow「主管（Supervisor）」架构设计</h1>
+<div class="meta">状态：<b>设计稿（architecture，非实现）</b> · 依据 agent-architecture 技能设计流程 · 需求来自用户 2026-12-09 两轮描述</div>
+
+<h2>0. 所有者决策页</h2>
+<div class="box">
+<p><b>要做什么</b>：给 AgentFlow 增加一个「主管」协调层，把它从「会执行的个人工作台」升级为「会记住你、理解你、替你盯着多个智能体、并在合适时机主动找你的工作台」。</p>
+<p><b>首批范围（P0）</b>：① 长期记忆 + 用户理解；② 跨智能体记忆抽取与「当前在做什么」态势；③ 主动消息（先应用内，预留常驻接口）；④ 管控 Codex / workbuddy / Claude 的主管。</p>
+<p><b>延期范围</b>：常驻后台进程（二期）、第三方智能体本地 store 深度解析、多用户、支付/日历等外部写。</p>
+<p><b>选型结论</b>：「主管」是<b>模型协调角色 + 几处新增存储/工具</b>，不是新起独立服务；复用现有 Python Harness loop、工具审批、后台 worker 与外部 agent 只读适配器。</p>
+<p><b>已定决策</b>：D1 默认只读、写前批准；D2 先应用内触发、后常驻。</p>
+</div>
+
+<h2>1. 依据与边界</h2>
+<h3>1.1 需求与决策登记</h3>
+<table>
+<tr><th>ID</th><th>需求/决策</th><th>来源</th><th>优先级</th><th>验收（E-ID）</th><th>状态</th></tr>
+<tr><td>R1</td><td>长期记忆、理解用户</td><td>用户</td><td>P0</td><td>E1 跨会话复述偏好/决策且带来源</td><td><span class="tag design">设计</span></td></tr>
+<tr><td>R2</td><td>自主弹消息，时机可参考开源</td><td>用户</td><td>P0</td><td>E2 到期/事件触发 + 限速免打扰</td><td><span class="tag design">设计</span></td></tr>
+<tr><td>R3</td><td>主管管控 codex/workbuddy：通信、分发、理解结果、后续</td><td>用户</td><td>P0</td><td>E3 拆单→外部 agent→结果→后续（含降级）</td><td><span class="tag design">设计</span></td></tr>
+<tr><td>R4</td><td>跨智能体抽记忆，看「当前在做什么」</td><td>用户</td><td>P0</td><td>E4 态势每句可溯源</td><td><span class="tag design">设计</span></td></tr>
+<tr><td>D1</td><td>默认只读，写前批准</td><td>用户选择</td><td>约束</td><td>E5 无未批准的写</td><td><span class="tag ok">已定</span></td></tr>
+<tr><td>D2</td><td>先应用内、后常驻</td><td>用户选择</td><td>约束</td><td>E6 一期应用内触发；deliver() 可换实现</td><td><span class="tag ok">已定</span></td></tr>
+</table>
+<h3>1.2 关键假设</h3>
+<ul>
+<li>A1 外部智能体以 CLI 形式已安装可调用（现状已支持 codex/claude）。</li>
+<li>A2 一期「抽记忆」只覆盖主管自己委派过的运行；被动读第三方 store 为二期尽力而为。</li>
+<li>A3 单用户、本机、单工作区。</li>
+<li>A4 消息一期落在现有 Workbench UI（对话 + 通知视图），不做新页面。</li>
+</ul>
+
+<h2>2. 决策与结构</h2>
+<h3>2.1 拓扑选择</h3>
+<table>
+<tr><th>方案</th><th>结论</th></tr>
+<tr><td>基线：现有显式流水线 + Harness + 一次性只读外部 agent</td><td>保留为内核，但缺持久会话/记忆/主动</td></tr>
+<tr><td>纯固定路由（按类型分发）</td><td>不够：任务→agent 匹配是模糊的，需模型判断</td></tr>
+<tr><td><b>主管 = 模型协调角色（Supervisor topology）</b></td><td><b>采用</b>：按能力路由、理解结果、续接；仍是单进程内角色</td></tr>
+</table>
+<h3>2.2 组件与职责（C4 容器级）</h3>
+<figure class="fig">
+<pre class="mermaid">
+flowchart TD
+    USER["👤 用户"] -->|自然语言目标 / 审批 / 通知| UI
+    subgraph APP["AgentFlow 应用（单进程）"]
+        direction TB
+        UI["Workbench UI<br/>对话 · Trace · 态势/通知"]
+        SR["Supervisor runtime（主管）<br/>拆解 → 路由 → 委派 → 综合 → 续接"]
+        SCH["Scheduler<br/>rrule 周期 + 事件 wake → 打扰判定 → deliver()"]
+        MEM[("Memory store (SQLite)<br/>user_facts · agent_activity · briefs")]
+        KB[("Knowledge base (FTS5)")]
+        UI --> SR
+        SR --> SCH
+        SCH -.->|到期 / 事件| SR
+        SR --> MEM
+        SR --> KB
+    end
+    subgraph EXT["外部智能体（隔离工作区 · 默认只读）"]
+        CODEX["Codex CLI"]
+        CLAUDE["Claude Code"]
+        WB["workbuddy"]
+    end
+    SR -->|持久会话委派| CODEX
+    SR -->|持久会话委派| CLAUDE
+    SR -->|持久会话委派| WB
+    CODEX -->|结果 / 产物 / 状态| SR
+    CLAUDE -->|结果| SR
+    WB -->|结果| SR
+</pre>
+<figcaption>图 1 · 主管的组件与责任/数据边界（容器级）</figcaption>
+</figure>
+<h3>2.3 四大能力与方法</h3>
+<p><b>C1 长期记忆与用户理解</b>（Mem0 式）：每条消息/每次 agent 结果/每项审批决定 → 单次 LLM 抽取「关于用户的事实」→ 去重 → 入 <code>user_facts(type,content,source,evidence,confidence)</code>；冲突规则「用户纠正 &gt; 最新 &gt; 旧」，保留 provenance；定期再生「用户画像」注入主管上下文。区别于现状 <code>core_memory</code>（按任务、手动块）：C1 是跨任务、自动、去重、带来源。</p>
+<p><b>C2 跨智能体记忆抽取 + 态势</b>：主动捕获（主管自己委派的运行 → <code>agent_activity</code>）+ 被动读取（二期读 codex/workbuddy 本地目录，尽力而为）。态势 = 聚合近 N 天 activity + 开放 <code>team_tasks</code> + 进行中任务 + 未决审批 → 一段可溯源的「当前在做什么」brief。</p>
+<p><b>C3 主动触发</b>：周期（rrule + tick，参考 Proma）+ 事件（wake，参考 trigr）→「打扰判定」（优先级 + 免打扰 + 同主题去重 + 限速）→ 通过则 deliver()。一期应用内 tick，二期常驻。</p>
+<p><b>C4 智能体主管</b>：拆解 → 能力匹配（codex=写码、workbuddy=通用、claude=分析、digital_humans=专业意见）→ 委派（持久会话可续接）→ 收结果 → 综合验证 → 集成 → 排后续。权限 D1 只读，写经批准。与现状区别：现状 <code>run_codex/run_claude</code> 是一次性 <code>--ephemeral</code>；C4 增加持久会话 + 结构化结果。</p>
+<h3>2.4 现有平台 vs 新增</h3>
+<table>
+<tr><th>责任</th><th>现有机制</th><th>需新增</th></tr>
+<tr><td>主管 loop + 工具 + 审批</td><td>python_harness / engine._personal_tools / _approval_guard</td><td>supervisor 技能（方法）</td></tr>
+<tr><td>后台委派</td><td>worker_jobs.start/get/cancel、engine._worker_finished</td><td>—</td></tr>
+<tr><td>外部 agent 只读适配</td><td>external_agents.run_codex/run_claude</td><td>持久会话 + 结构化结果 + workbuddy 适配</td></tr>
+<tr><td>记忆</td><td>store.core_memory_*（按任务）</td><td>user_facts/agent_activity/briefs + 抽取</td></tr>
+<tr><td>触发</td><td>schedule.create/due/claim（无投递循环）</td><td>投递循环 + 事件 wake + 打扰判定</td></tr>
+</table>
+
+<h2>3. 端到端工作</h2>
+<h3>3.1 普通场景（合成示例）</h3>
+<figure class="fig">
+<pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant U as 用户
+    participant S as Supervisor
+    participant M as Memory store
+    participant E as 外部智能体 codex
+    participant N as Scheduler / 通知
+    U->>S: 把调研报告做完，脚本让 codex 补全
+    S->>S: 拆解 T1(脚本) / T2(报告)
+    S->>E: 委派 T1（只读工作区）
+    E-->>S: 结果 + 产物 + 打开项
+    S->>M: 写 agent_activity + 抽取 user_facts
+    S->>S: 综合 T1+T2 并验证
+    S-->>U: 汇报（含后续：确认依赖版本）
+    S->>N: 若有阻塞 → 打扰判定
+    N-->>U: 主动通知（决策入口）
+</pre>
+<figcaption>图 2 · 普通场景时序</figcaption>
+</figure>
+<p>周一 9:00 用户说「帮我把上周的调研报告做完，顺便让 codex 把数据脚本补全」→ 主管理解并拆成 T1「补脚本」、T2「完成正文」→ T1 路由给 codex（只读），T2 由 Writer/知识库完成 → codex 结束写 <code>agent_activity{goal,result_summary,open_items:[依赖版本待确认]}</code> → C1 抽取 <code>user_facts{type:project, content:"用户在做上周调研报告"}</code> → 主管综合 T1+T2 汇报并排后续「确认依赖版本」→ 若阻塞，触发判定通过后主动通知。</p>
+<h3>3.2 一次材料失败场景</h3>
+<p>codex 运行超时（180s）→ 记录 <code>agent_activity{status:failed,error:timeout}</code> → 主管判断「限界内重试一次（同一持久会话续接）」还是「上报」→ 重试仍失败 → 只交付已取得产物 + 说明，不伪造完成；未发生的写无效应需 reconcile → 通知「codex 超时，重试仍失败，附部分产物」+ 决策「重试/换 agent/忽略」。</p>
+<h3>3.3 人机路径</h3>
+<table>
+<tr><th>事件</th><th>在哪看到</th><th>可操作</th><th>无响应</th></tr>
+<tr><td>写操作待批</td><td>审批卡片（精确动作/目标/参数）</td><td>批准/拒绝/改参数</td><td>60s 后拒绝（现状）</td></tr>
+<tr><td>主动通知</td><td>态势/通知视图</td><td>查看/批准/忽略/暂停</td><td>保持待办，去重不重发</td></tr>
+</table>
+
+<h2>4. 控制与验证</h2>
+<h3>4.1 限制表（强制，运行时执行）</h3>
+<table>
+<tr><th>字段</th><th>记录</th><th>校准</th></tr>
+<tr><td>迭代/嵌套</td><td>主管每轮 ≤ N 次工具调用（默认 20，可配）；递归深度 ≤ 2；由 harness 计数</td><td>提议</td></tr>
+<tr><td>时间</td><td>外部 agent 超时 180s（现状）；单任务总时长可配；人工等待 60s（审批）</td><td>部分现状</td></tr>
+<tr><td>token/钱</td><td>任务预算 = 主管 + 各 worker + 重试 + 记忆抽取之和；超出即停给部分结果</td><td>提议</td></tr>
+<tr><td>工具</td><td>重复同参计数；连续 K 次无进展即停</td><td>提议</td></tr>
+<tr><td>停止结果</td><td>部分结果 + 原因 + 未决项，或进人工队列</td><td>提议</td></tr>
+</table>
+<h3>4.2 失败与恢复</h3>
+<p>持久会话 checkpoint 到 <code>agent_activity</code>；崩溃后从最新一致性快照续接，不重复已确认写。外部写响应丢失 → 保留 <code>effect unknown</code>，用操作 ID + 下游幂等契约 reconcile，不盲目重试。审批过期不自动放行新写。</p>
+<h3>4.3 验收追踪（R→D→E）</h3>
+<table>
+<tr><th>需求</th><th>决策</th><th>检查</th></tr>
+<tr><td>R1</td><td>C1</td><td>E1 跨会话复述偏好且带来源</td></tr>
+<tr><td>R2</td><td>C3</td><td>E2 触发 + 限速免打扰（打扰次数有界）</td></tr>
+<tr><td>R3</td><td>C4</td><td>E3 端到端拆单→agent→结果→后续，含失败降级</td></tr>
+<tr><td>R4</td><td>C2</td><td>E4 brief 每句可溯源</td></tr>
+<tr><td>D1</td><td>approval</td><td>E5 无未批准写</td></tr>
+<tr><td>D2</td><td>scheduler</td><td>E6 一期应用内触发，deliver() 可换实现</td></tr>
+</table>
+
+<h2>5. 交接与就绪</h2>
+<p><b>知识</b>：已确认（R1–R4、D1–D2、现状机制）；提议（限制数值、抽取阈值、被动读取深度）。<br>
+<b>一致</b>：待用户确认（条件性设计）。<br>
+<b>交接</b>：<b>设计稿（含阻塞项）</b>——实现前需解决下表阻塞。</p>
+<table>
+<tr><th>阻塞</th><th>影响</th><th>负责人</th><th>关闭方式</th></tr>
+<tr><td>首期人力与期限未定</td><td>无法承诺首版范围</td><td>用户</td><td>明确 deadline + 人力</td></tr>
+<tr><td>O3 被动读取第三方 store 深度</td><td>R4 完整度</td><td>用户/技术</td><td>选「仅委派记录」或「解析 codex/workbuddy 本地目录」</td></tr>
+<tr><td>workbuddy 是否有 CLI/API</td><td>C4 覆盖 workbuddy</td><td>技术</td><td>确认可调用方式</td></tr>
+<tr><td>主动消息一期落地位置</td><td>C3 一期形态</td><td>用户/前端</td><td>复用现有面板 or 新页面</td></tr>
+</table>
+<p><b>首期实现/验证序列（建议，不授权写码）</b>：① 记忆层 user_facts + 抽取→去重→画像；② 外部 agent 持久会话 + agent_activity；③ 态势 brief（E4）；④ 主管技能 + 拆解路由（E3）；⑤ 触发投递循环（E2/E6）。每步配回归 gate，最后跑 E1–E6。</p>
+
+<h2>6. 关键决策表</h2>
+<table>
+<tr><th>D-ID</th><th>选择</th><th>备选</th><th>再议触发</th></tr>
+<tr><td>D1 自主度</td><td>默认只读、写前批准</td><td>白名单半自动 / 全自主</td><td>用户要求更高自主</td></tr>
+<tr><td>D2 运行形态</td><td>先应用内、后常驻</td><td>直接常驻 / 只应用内</td><td>需关应用也触发</td></tr>
+<tr><td>D3 拓扑</td><td>主管=模型协调角色（单进程内）</td><td>独立服务 / 固定路由</td><td>worker 数量/隔离需求激增</td></tr>
+<tr><td>D4 记忆</td><td>Mem0 式事实库 + Letta 式画像</td><td>四类记忆各建 store / 仅向量库</td><td>记忆量或冲突增大</td></tr>
+<tr><td>D5 触发</td><td>周期 tick + 事件 wake</td><td>仅周期 / 仅事件</td><td>打扰过频或漏报</td></tr>
+</table>
+
+<script src="../../vendor/deepseek-harness/node_modules/mermaid/dist/mermaid.min.js"></script>
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({ startOnLoad: true, theme: 'default', securityLevel: 'loose',
+      fontFamily: 'Segoe UI, Microsoft YaHei, sans-serif' });
+  }
+</script>
+</body>
+</html>

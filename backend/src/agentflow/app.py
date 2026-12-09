@@ -13,7 +13,23 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from agentflow import compaction, dsh_bridge, dsh_client_modules, dsh_host, engine, goal as goal_domain, knowledge, python_harness, schedule, store, worker_jobs, workspace
+from agentflow import engine
+
+from agentflow.adapters import dsh_bridge, dsh_client_modules, dsh_host
+
+from agentflow.delegation import worker_jobs
+
+from agentflow.infra import workspace
+
+from agentflow.memory import goal as goal_domain
+
+from agentflow.persistence import store
+
+from agentflow.retrieval import knowledge
+
+from agentflow.runtime import compaction, python_harness
+
+from agentflow.scheduling import schedule
 
 
 async def _run_schedules():
@@ -490,7 +506,12 @@ def approve_tool(task_id: str, data: dict):
                        (str(approval_id), task_id))
     if not record:
         raise HTTPException(404, "Approval not found")
-    store.decide_approval(str(approval_id), decision)
+    if not store.one("SELECT id FROM tasks WHERE id=? AND status='waiting_approval'", (task_id,)):
+        raise HTTPException(409, "Task is no longer waiting for approval")
+    if not store.try_decide_approval(task_id, str(approval_id), decision):
+        raise HTTPException(409, "Approval was already decided")
+    # Deferred approval: the user's decision resumes the paused turn.
+    engine.resume(task_id)
     return {"ok": True}
 
 

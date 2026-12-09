@@ -7,7 +7,13 @@ from unittest.mock import patch
 
 import pytest
 
-from agentflow import digital_humans, engine, python_harness, store
+from agentflow import engine
+
+from agentflow.infra import digital_humans
+
+from agentflow.persistence import store
+
+from agentflow.runtime import python_harness
 
 
 class FakeGateway:

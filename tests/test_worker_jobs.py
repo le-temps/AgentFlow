@@ -8,8 +8,12 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from agentflow import engine, store, worker_jobs
-from agentflow.python_harness import AgentRegistry
+from agentflow import engine
+
+from agentflow.delegation import worker_jobs
+
+from agentflow.persistence import store
+from agentflow.runtime.python_harness import AgentRegistry
 
 
 class WorkerJobsTest(unittest.TestCase):
@@ -96,15 +100,37 @@ class WorkerJobsTest(unittest.TestCase):
         self.assertIn("worker_cancelled", [kind for kind, _ in events])
 
     def test_timeout_marks_job_timed_out(self):
+        release = threading.Event()
         agents = AgentRegistry()
-        agents.register("test", "A test worker", lambda prompt: (time.sleep(1.5), "done")[1])
+        agents.register("test", "A test worker", lambda prompt: (release.wait(5), "done")[1])
+        finished = []
         job_id = worker_jobs.start("parent", agents, "test", "hello",
-                                   lambda kind, **payload: None, timeout_seconds=1)
+                                   lambda kind, **payload: None,
+                                   on_finish=lambda job_id: finished.append(job_id),
+                                   timeout_seconds=1)
         for _ in range(200):
             if worker_jobs.get("parent", job_id)["status"] in {"completed", "timed_out", "failed"}:
                 break
             time.sleep(0.02)
         self.assertEqual(worker_jobs.get("parent", job_id)["status"], "timed_out")
+        self.assertEqual(finished, [job_id])
+        release.set()
+        time.sleep(0.1)
+        self.assertEqual(worker_jobs.get("parent", job_id)["status"], "timed_out")
+        self.assertEqual(finished, [job_id])
+
+    def test_timeout_is_passed_to_capable_provider(self):
+        received = []
+        agents = AgentRegistry()
+        agents.register("test", "A timed worker",
+                        lambda prompt, timeout_seconds=None: received.append(timeout_seconds) or "done")
+        job_id = worker_jobs.start("parent", agents, "test", "hello",
+                                   lambda kind, **payload: None, timeout_seconds=7)
+        for _ in range(100):
+            if worker_jobs.get("parent", job_id)["status"] == "completed":
+                break
+            time.sleep(0.02)
+        self.assertEqual(received, [7])
 
 
 if __name__ == "__main__":

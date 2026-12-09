@@ -2,7 +2,7 @@
 
 import pytest
 
-from agentflow import sandbox
+from agentflow.infra import sandbox
 
 
 def test_resolve_workspace_path_relative():

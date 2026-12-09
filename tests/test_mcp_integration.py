@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agentflow import knowledge, store
+from agentflow.persistence import store
+
+from agentflow.retrieval import knowledge
 
 
 @unittest.skipUnless(importlib.util.find_spec("mcp"), "Install integrations extra")

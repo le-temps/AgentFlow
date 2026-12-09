@@ -21,7 +21,11 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
-from agentflow import engine, knowledge, store  # noqa: E402
+from agentflow import engine
+
+from agentflow.persistence import store
+
+from agentflow.retrieval import knowledge
 
 KINDS = frozenset({"fact_lookup", "synthesis", "chinese", "long_doc",
                    "conflict", "missing", "confidential"})
