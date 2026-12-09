@@ -36,7 +36,8 @@ class TestSearchDeep(unittest.TestCase):
     def test_degrades_to_plain_search_without_key(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("AGENTFLOW_MODEL_API_KEY", None)
-            self.assertEqual(agentic.search_deep("预算"), [])
+            with patch("agentflow.retrieval.agentic.knowledge.search", return_value=["fallback"]):
+                self.assertEqual(agentic.search_deep("预算"), ["fallback"])
 
     def test_gap_loop_merges(self):
         gap_hit = {"id": "1", "document": "d", "location": "l", "body": "cost", "rank": 0.9}
