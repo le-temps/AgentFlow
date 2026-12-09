@@ -1,7 +1,6 @@
-import { useState } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { BrainCircuit, ChevronDown, Search, Terminal } from 'lucide-react'
 import type { TraceEvent } from './api'
-import { TraceTimeline } from './TraceTimeline'
 
 type EventData = TraceEvent & { data: Record<string, unknown> }
 
@@ -193,14 +192,17 @@ function buildTraceNodes(events: EventData[]): TraceNode[] {
 
 function CallStep({ node }: { node: Extract<TraceNode, { type: 'call' }> }) {
   const [open, setOpen] = useState(false)
+  const isTool = node.agent.startsWith('tool:')
   const label = callLabel(node.agent)
   const status = node.error ? 'err' : (node.output || node.duration !== null) ? 'ok' : 'run'
   const summary = summarize(node)
   const hasBody = Boolean(node.input || node.output || node.sources.length || node.error)
   return (
-    <div className="af-call">
+    <div className={`af-call ${isTool ? 'af-call-tool' : 'af-call-reasoning'}`}>
       <button className="af-call-head" onClick={() => setOpen(!open)} disabled={!hasBody}>
+        {isTool ? <Terminal size={14} className="af-call-kind-icon" aria-label="工具调用" /> : <BrainCircuit size={14} className="af-call-kind-icon" aria-label="模型分析" />}
         <span className={`af-call-status ${status}`} />
+        <span className="af-call-kind-label">{isTool ? '工具' : '思考'}</span>
         <span className="af-call-role">{label}</span>
         <span className="af-call-summary">{summary}</span>
         {node.model && <span className="af-call-model">{node.model}</span>}
@@ -228,8 +230,65 @@ function CallStep({ node }: { node: Extract<TraceNode, { type: 'call' }> }) {
   )
 }
 
+function PlanStep({ steps }: { steps: string[] }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="af-trace-plan">
+      <button className="af-trace-plan-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span>执行计划 · {steps.length} 步</span>
+        <ChevronDown size={13} className={`af-call-chev ${open ? 'open' : ''}`} />
+      </button>
+      {open && <ol>{steps.map((step, j) => <li key={j}>{step}</li>)}</ol>}
+    </div>
+  )
+}
+
+function nodeText(node: TraceNode): string {
+  switch (node.type) {
+    case 'call': return `${callLabel(node.agent)} ${node.input} ${node.output} ${node.model}`
+    case 'route': return `${node.route} ${node.reason}`
+    case 'worker': return node.worker
+    case 'plan': return node.steps.join(' ')
+    case 'marker': return `${node.label} ${node.detail || ''}`
+    case 'turn': return ''
+  }
+}
+
+function TraceNodeItem({ node }: { node: TraceNode }) {
+  switch (node.type) {
+    case 'turn':
+      return null
+    case 'route':
+      return <div className="af-trace-route"><strong>路由</strong>{node.route}{node.reason && <small>{node.reason}</small>}</div>
+    case 'worker':
+      return <div className="af-trace-worker"><strong>子调用</strong>{node.worker}{node.background && <small>后台</small>}</div>
+    case 'call':
+      return <CallStep node={node} />
+    case 'plan':
+      return <PlanStep steps={node.steps} />
+    case 'marker':
+      return <div className={`af-trace-marker ${node.tone}`}><span className="af-trace-marker-dot" /><strong>{node.label}</strong>{node.detail && <small>{node.detail}</small>}</div>
+  }
+}
+
 export function TraceView({ events }: { events: TraceEvent[] }) {
-  return <TraceTimeline events={events} />
+  const [query, setQuery] = useState('')
+  const nodes = useMemo(() => buildTraceNodes(parseEvents(events)), [events])
+  const term = query.trim().toLowerCase()
+  const visible = useMemo(() => nodes.filter(node => !term || nodeText(node).toLowerCase().includes(term)), [nodes, term])
+  const callCount = nodes.filter(node => node.type === 'call').length
+  return (
+    <div className="af-trace-scroll">
+      <div className="af-trace-toolbar">
+        <div className="af-trace-search"><Search size={15} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索轨迹" aria-label="搜索轨迹" /></div>
+        <span className="af-trace-count">{callCount} 次调用</span>
+      </div>
+      <div className="af-trace-tree">
+        {visible.map((node, i) => <TraceNodeItem key={i} node={node} />)}
+        {visible.length === 0 && <div className="af-trace-empty">没有匹配的执行记录</div>}
+      </div>
+    </div>
+  )
 }
 
 export function TraceCompact({ events }: { events: TraceEvent[] }) {

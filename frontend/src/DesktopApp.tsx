@@ -379,7 +379,7 @@ export default function DesktopApp() {
                 </div>
               </div>
             </div>
-            <div className="af-composer-meta"><span>回车发送 · Shift + 回车换行</span>{task && <span>{statusText[task.status] || task.status} · {userMessages.length} 轮 · {events.length} 条轨迹</span>}</div>
+            <div className="af-composer-meta"><span>回车发送 · Shift + 回车换行</span>{task && <span>{statusText[task.status] || task.status} · {events.length} 条轨迹</span>}</div>
           </div>
         </>}
       </main>

@@ -96,6 +96,47 @@
 .af-nav button { font-size: 14px; }.af-new { font-size: 16px; }.af-workspace-name { font-size: 14px; }.af-task-row { font-size: 13px; }.af-rail-heading { font-size: 14px; }
 .af-conversation-head h1 { font-size: 17px; }.af-main-tabs button { font-size: 14px; }.af-message.user .af-bubble { font-size: 14px; }.af-message.assistant .af-bubble { font-size: 15px; }
 .af-composer-shell textarea { font-size: 15px; }.af-composer-select select,.af-composer-knowledge { font-size: 13px; }.af-composer-approval { font-size: 12px; }
+/* Compact conversation scale, shared by the desktop and embedded viewport. */
+.af-brand { height: 66px; font-size: 19px; }
+.af-rail-top { padding-bottom: 12px; }
+.af-new { height: 46px; font-size: 14px; border-radius: 12px; }
+.af-nav button { height: 38px; font-size: 13px; }
+.af-rail-heading { padding-top: 20px; font-size: 12px; }
+.af-workspace-name { padding: 7px 10px; font-size: 13px; }
+.af-task-row { height: 38px; padding: 0 34px; font-size: 12px; }
+.af-conversation-head { min-height: 58px; padding: 13px 30px 7px; }
+.af-conversation-head h1 { font-size: 15px; }
+.af-main-tabs { min-height: 38px; padding: 0 30px; }
+.af-main-tabs button { font-size: 13px; }
+.af-conversation-scroll { padding: 26px max(20px, calc((100% - 748px) / 2)) 12px; }
+.af-message { margin-bottom: 16px; }
+.af-turn-block { padding-bottom: 10px; }
+.af-message.user .af-bubble { padding: 8px 13px; font-size: 13px; }
+.af-message.assistant .af-bubble { font-size: 14px; line-height: 1.65; }
+.af-markdown p { margin: .5em 0; }
+.af-composer-shell { width: calc(100% - 64px); max-width: 790px; margin-bottom: 8px; }
+.af-composer-shell .af-composer { padding: 12px 13px 9px; border-radius: 24px; }
+.af-composer-shell textarea { min-height: 42px; max-height: 140px; font-size: 14px; }
+.af-composer-bottom { min-height: 38px; gap: 10px; }
+.af-composer-leading,.af-composer-trailing { gap: 7px; }
+.af-composer-add { width: 34px; height: 34px; }
+.af-composer-permission,.af-composer-select { min-height: 32px; font-size: 12px; }
+.af-composer-select select { font-size: 12px; }
+.af-composer-shell .af-send { width: 38px; height: 38px; }
+.af-composer-meta { padding: 5px 14px 0; font-size: 10px; }
+.af-turn-trace { margin-bottom: 12px; padding-bottom: 8px; }
+.af-turn-trace-toggle { padding: 5px 0; font-size: 12px; }
+.af-trace-section-caption { font-size: 12px; }
+.af-call { margin: 1px 0; border-color: transparent; }
+.af-call-head { gap: 7px; padding: 5px 2px; }
+.af-call-kind-icon { flex: none; color: #8c93a1; }
+.af-call-kind-label { color: #8b82a8; font-size: 12px; white-space: nowrap; }
+.af-call-tool .af-call-kind-label { color: #c77c38; }
+.af-call-role,.af-call-summary { font-size: 12px; line-height: 19px; }
+.af-call-reasoning .af-call-summary { font-family: var(--af-font-code); font-size: 11px; letter-spacing: -.01em; color: #7c8491; }
+.af-call-reasoning .af-call-io pre { font-family: var(--af-font-code); }
+@media (max-width: 900px) { .af-composer-shell { width: calc(100% - 32px); }.af-composer-shell .af-composer { padding: 11px 12px 8px; } }
+@media (max-width: 620px) { .af-composer-shell .af-send { width: 36px; height: 36px; }.af-composer-permission { max-width: 105px; overflow: hidden; }.af-composer-mode { display: none; } }
 @media (max-width: 650px) { .af-new,.af-nav button { font-size: 0; } .af-command-description { max-width: 45%; } }
 .af-panel-page { flex: 1; min-height: 0; overflow: auto; padding: 44px max(32px,calc((100% - 900px)/2)); background: #fff; }
 .af-panel-page header { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 30px; }.af-panel-page header > svg { color: #4d7fe4; margin-top: 4px; }.af-panel-page h1 { font-size: 27px; margin: 0 0 6px; }.af-panel-page header p { margin: 0; color: #858e9b; font-size: 14px; overflow-wrap: anywhere; }

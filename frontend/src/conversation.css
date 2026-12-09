@@ -66,6 +66,13 @@
 .af-trace-plan-head { font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: #9aa49d; margin-bottom: 6px; }
 .af-trace-plan ol { margin: 0; padding-left: 18px; }
 .af-trace-plan li { font-size: 12px; color: #5e6b62; padding: 2px 0; }
+.af-trace-plan-toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 0; border: 0; background: transparent; text-align: left; cursor: pointer; color: var(--af-text-secondary, #5e6b62); font-size: 12px; font-weight: 700; }
+.af-trace-plan-toggle:hover { color: var(--af-accent, #3c704e); }
+.af-trace-plan-toggle .af-call-chev { margin-left: auto; }
+.af-trace-toolbar { display: flex; align-items: center; gap: 12px; padding-bottom: 14px; }
+.af-trace-search { width: 280px; max-width: 100%; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 11px; border: 1px solid var(--af-border-strong, #e2e4e9); border-radius: 9px; color: var(--af-text-caption, #a3ada5); }
+.af-trace-search input { width: 100%; border: 0; outline: 0; background: transparent; font-size: 13px; color: var(--af-text, #1d2229); }
+.af-trace-count { margin-left: auto; color: var(--af-text-caption, #a3ada5); font-size: 12px; font-variant-numeric: tabular-nums; }
 .af-trace-empty { color: #a3ada5; font-size: 12px; padding: 24px 4px; }
 .af-trace-compact { display: flex; flex-direction: column; }
 .af-trace-compact-row { display: flex; align-items: center; gap: 8px; padding: 8px 4px; border-bottom: 1px solid #f0f2ef; font-size: 12px; }
