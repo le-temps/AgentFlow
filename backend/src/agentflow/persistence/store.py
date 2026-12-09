@@ -40,7 +40,9 @@ def init():
           id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
           location TEXT NOT NULL, body TEXT NOT NULL,
           heading TEXT NOT NULL DEFAULT '', start INTEGER NOT NULL DEFAULT 0,
-          end INTEGER NOT NULL DEFAULT 0, body_seg TEXT NOT NULL DEFAULT '');
+          end INTEGER NOT NULL DEFAULT 0, body_seg TEXT NOT NULL DEFAULT '',
+          heading_level INTEGER NOT NULL DEFAULT 0,
+          heading_path TEXT NOT NULL DEFAULT '');
         CREATE VIRTUAL TABLE IF NOT EXISTS chunk_search USING fts5(body, content='chunks', content_rowid='rowid');
         CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
           INSERT INTO chunk_search(rowid,body) VALUES(new.rowid,new.body); END;
@@ -197,7 +199,9 @@ def init():
         for name, ddl in (("heading", "TEXT NOT NULL DEFAULT ''"),
                           ("start", "INTEGER NOT NULL DEFAULT 0"),
                           ("end", "INTEGER NOT NULL DEFAULT 0"),
-                          ("body_seg", "TEXT NOT NULL DEFAULT ''")):
+                          ("body_seg", "TEXT NOT NULL DEFAULT ''"),
+                          ("heading_level", "INTEGER NOT NULL DEFAULT 0"),
+                          ("heading_path", "TEXT NOT NULL DEFAULT ''")):
             if name not in chunk_columns:
                 c.execute(f"ALTER TABLE chunks ADD COLUMN {name} {ddl}")
         # Existing P0 databases must remain readable after adding the approval fields.

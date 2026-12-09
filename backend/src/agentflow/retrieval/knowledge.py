@@ -99,6 +99,18 @@ def _ocr_page(page):
         return "\n".join(line for line in lines if line.strip())
 
 
+def _docx_heading_level(style: str) -> int | None:
+    """Map a Word paragraph style id (Heading1, 标题 1, 1) to a 1-6 level."""
+    style = (style or "").strip()
+    match = re.match(r"(?:heading|标题)\s*(\d+)", style, re.IGNORECASE)
+    if match:
+        return int(match.group(1))
+    match = re.match(r"^(\d+)$", style)
+    if match:
+        return int(match.group(1))
+    return None
+
+
 def parse(name: str, content: bytes):
     suffix = Path(name).suffix.lower()
     if suffix == ".pdf":
@@ -121,9 +133,20 @@ def parse(name: str, content: bytes):
         with ZipFile(io.BytesIO(content)) as archive:
             root = ElementTree.fromstring(archive.read("word/document.xml"))
         ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-        paragraphs = root.iter(ns + "p")
-        return [(f"paragraph {i + 1}", "".join(t.text or "" for t in p.iter(ns + "t")))
-                for i, p in enumerate(paragraphs)]
+        parts = []
+        for i, p in enumerate(root.iter(ns + "p")):
+            style = ""
+            ppr = p.find(ns + "pPr")
+            if ppr is not None:
+                pstyle = ppr.find(ns + "pStyle")
+                if pstyle is not None:
+                    style = pstyle.get(ns + "val", "") or ""
+            text = "".join(t.text or "" for t in p.iter(ns + "t"))
+            level = _docx_heading_level(style)
+            if level:
+                text = "#" * level + " " + text
+            parts.append((f"paragraph {i + 1}", text))
+        return parts
     if suffix == ".txt":
         return [("text", content.decode("utf-8-sig"))]
     raise ValueError("Only PDF, DOCX and TXT files are supported")
@@ -164,18 +187,20 @@ def add_document(folder_id, name, content, access_level="public"):
         return existing["id"]
     doc_id = store.new_id()
     chunk_rows = []
+    heading_stack: list[tuple[int, str]] = []
     for location, text in parts:
-        for ch in chunking.chunk_text(text, location=location):
+        for ch in chunking.chunk_text(text, location=location, heading_stack=heading_stack):
             chunk_rows.append((store.new_id(), doc_id,
                                f"{ch.location}, char {ch.start + 1}", ch.text,
-                               ch.heading, ch.start, ch.end, segment_text(ch.text)))
+                               ch.heading, ch.start, ch.end, segment_text(ch.text),
+                               ch.heading_level, json.dumps(ch.heading_path, ensure_ascii=False)))
     with store.db() as c:
         c.execute("INSERT INTO documents(id,folder_id,name,body,access_level,content_hash) "
                   "VALUES(?,?,?,?,?,?)",
                   (doc_id, folder_id, name, body, access_level, content_hash))
         for row in chunk_rows:
-            c.execute("INSERT INTO chunks(id,document_id,location,body,heading,start,end,body_seg) "
-                      "VALUES(?,?,?,?,?,?,?,?)", row)
+            c.execute("INSERT INTO chunks(id,document_id,location,body,heading,start,end,body_seg,"
+                      "heading_level,heading_path) VALUES(?,?,?,?,?,?,?,?,?,?)", row)
     # Batch embedding (one API call), best-effort.
     if embeddings_available() and chunk_rows:
         try:
@@ -198,7 +223,8 @@ def _bm25(query: str, allowed: list[str], marks: str, limit: int) -> list[dict]:
     expression = " OR ".join(f'"{term}"' for term in terms)
     return [dict(r) for r in store.rows(
         f"""SELECT c.id,d.id AS document_id,d.name AS document,c.location,c.body,
-                   c.heading,c.start,c.end,bm25(chunk_search_zh) AS rank
+                   c.heading,c.start,c.end,c.heading_level,c.heading_path,
+                   bm25(chunk_search_zh) AS rank
             FROM chunk_search_zh JOIN chunks c ON c.rowid=chunk_search_zh.rowid
             JOIN documents d ON d.id=c.document_id
             WHERE chunk_search_zh MATCH ? AND d.access_level IN ({marks})
@@ -208,7 +234,7 @@ def _bm25(query: str, allowed: list[str], marks: str, limit: int) -> list[dict]:
 def _vector(query: str, allowed: list[str], marks: str, limit: int) -> list[dict]:
     rows = store.rows(
         f"""SELECT e.chunk_id,e.dim,e.vector,d.id AS document_id,d.name AS document,
-                   c.location,c.body,c.heading,c.start,c.end
+                   c.location,c.body,c.heading,c.start,c.end,c.heading_level,c.heading_path
             FROM chunk_embeddings e JOIN chunks c ON c.id=e.chunk_id
             JOIN documents d ON d.id=c.document_id
             WHERE d.access_level IN ({marks})""", tuple(allowed))
@@ -229,7 +255,8 @@ def _vector(query: str, allowed: list[str], marks: str, limit: int) -> list[dict
         r = by_id[chunk_id]
         hits.append({"id": chunk_id, "document_id": r["document_id"], "document": r["document"],
                      "location": r["location"], "body": r["body"], "heading": r["heading"],
-                     "start": r["start"], "end": r["end"], "rank": score})
+                     "start": r["start"], "end": r["end"], "rank": score,
+                     "heading_level": r["heading_level"], "heading_path": r["heading_path"]})
     return hits
 
 
@@ -261,7 +288,7 @@ def _adjacent(hits: list[dict], limit: int) -> list[dict]:
 def _neighbors(document_id: str, start: int) -> list[dict]:
     rows = store.rows(
         """SELECT c.id,d.id AS document_id,d.name AS document,c.location,c.body,
-                  c.heading,c.start,c.end
+                  c.heading,c.start,c.end,c.heading_level,c.heading_path
            FROM chunks c JOIN documents d ON d.id=c.document_id
            WHERE c.document_id=? AND c.start != ?
            ORDER BY abs(c.start - ?) LIMIT 2""", (document_id, start, start))
