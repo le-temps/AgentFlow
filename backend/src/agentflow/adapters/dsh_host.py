@@ -84,6 +84,14 @@ class DshHost:
         with self._lock:
             self.sessions = sessions
 
+    def forget_session(self, session_id: str) -> None:
+        """Drop the in-memory projection after its task is deleted."""
+        with self._lock:
+            removed = self.sessions.pop(session_id, None)
+            self._pending_worker_turns.discard(session_id)
+        if removed is not None:
+            self._broadcast({"type": "host/session-removed", "sessionId": session_id})
+
     # ---- RPC dispatch (method "a.b" -> rpc_a_b) ----
 
     def dispatch(self, method: str, payload: Any) -> dict:

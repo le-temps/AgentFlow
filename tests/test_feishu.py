@@ -28,6 +28,42 @@ def test_send_text_returns_message_id():
         assert feishu.send_text("oc_123", "hello") == "msg-1"
 
 
+def test_add_reaction_uses_inbound_message_id_and_registered_emoji():
+    requests = []
+    response = SimpleNamespace(success=lambda: True)
+    client = SimpleNamespace(im=SimpleNamespace(v1=SimpleNamespace(
+        message_reaction=SimpleNamespace(create=lambda request: (requests.append(request), response)[1]))))
+    with patch.object(feishu, "_client", return_value=client):
+        feishu.add_reaction("msg-1", "Get")
+    assert len(requests) == 1
+    assert requests[0].message_id == "msg-1"
+    assert requests[0].request_body.reaction_type.emoji_type == "Get"
+
+
+def test_reaction_catalog_has_descriptions_and_exact_keys():
+    from agentflow.adapters.feishu_emojis import EMOJI_DESCRIPTIONS
+
+    assert len(EMOJI_DESCRIPTIONS) == 182
+    assert EMOJI_DESCRIPTIONS["Get"]
+    assert EMOJI_DESCRIPTIONS["OnIt"]
+    assert "GET" not in EMOJI_DESCRIPTIONS
+
+
+def test_reaction_selection_uses_model_choice_and_falls_back():
+    with patch("agentflow.runtime.gateway.model", return_value="OnIt"):
+        assert feishu._choose_reaction("开始做吧") == "OnIt"
+    with patch("agentflow.runtime.gateway.model", return_value="INVALID"):
+        assert feishu._choose_reaction("开始做吧") == "Get"
+    with patch("agentflow.runtime.gateway.model", side_effect=RuntimeError("offline")):
+        assert feishu._choose_reaction("开始做吧") == "Get"
+
+
+def test_reaction_failure_does_not_block_message_handling():
+    with patch.object(feishu, "_choose_reaction", return_value="Get"):
+        with patch.object(feishu, "add_reaction", side_effect=RuntimeError("no permission")):
+            feishu._acknowledge_message("msg-1", "hello")
+
+
 def test_domain_url_default_and_lark():
     with patch.dict(feishu.os.environ, {}, clear=True):
         assert "open.feishu.cn" in feishu._domain_url()

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { CalendarClock, FolderOpen, Keyboard, Pause, Play, Plus, Puzzle, RefreshCw, Trash2 } from 'lucide-react'
-import { api, json, type Workspace as WorkspaceItem } from './api'
+import { api, getTasks, getWorkspaces, json, type TaskSummary, type Workspace as WorkspaceItem } from './api'
 
 type Schedule = { id: string; title: string; prompt: string; rrule: string; active: boolean; next_run_at: string | null; last_run_at: string | null; last_task_id: string | null }
+type ProjectMonitor = { id: string; title: string; workspace_id: string; workspace_name: string; conversation_id: string; conversation_title: string; interval_minutes: number; active: boolean; next_check_at: string; last_checked_at: string | null; last_message_id: string | null; last_error: string | null }
 type Tool = { name: string; description: string; effect: string }
 
 export function NewWorkspaceDialog({ close, created }: { close: () => void; created: (workspace: WorkspaceItem) => void }) {
@@ -54,13 +55,26 @@ function localDate(value: string | null) {
 
 export function AutomationsPanel({ openTask }: { openTask: (id: string) => void }) {
   const [items, setItems] = useState<Schedule[]>([])
+  const [monitors, setMonitors] = useState<ProjectMonitor[]>([])
+  const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([])
+  const [tasks, setTasks] = useState<TaskSummary[]>([])
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
   const [runAt, setRunAt] = useState('')
   const [repeat, setRepeat] = useState('once')
+  const [monitorTitle, setMonitorTitle] = useState('项目进展')
+  const [monitorWorkspace, setMonitorWorkspace] = useState('')
+  const [monitorConversation, setMonitorConversation] = useState('')
+  const [monitorInterval, setMonitorInterval] = useState(60)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const refresh = () => api<Schedule[]>('/schedules').then(setItems).catch(e => setError(String(e)))
+  const refresh = () => Promise.all([
+    api<Schedule[]>('/schedules'), api<ProjectMonitor[]>('/project-monitors'),
+    getWorkspaces(), getTasks(),
+  ]).then(([nextItems, nextMonitors, nextWorkspaces, nextTasks]) => {
+    setItems(nextItems); setMonitors(nextMonitors); setWorkspaces(nextWorkspaces); setTasks(nextTasks)
+    setMonitorWorkspace(current => current || nextWorkspaces[0]?.id || '')
+  }).catch(e => setError(String(e)))
   useEffect(() => {
     void refresh()
     const timer = window.setInterval(() => { void refresh() }, 15000)
@@ -79,10 +93,39 @@ export function AutomationsPanel({ openTask }: { openTask: (id: string) => void 
     try { await api(`/schedules/${id}/action`, json('POST', { action: value })); await refresh() }
     catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
+  async function createMonitor() {
+    if (!monitorTitle.trim() || !monitorWorkspace || !monitorConversation) return
+    setBusy(true); setError('')
+    try {
+      await api('/project-monitors', json('POST', {
+        title: monitorTitle.trim(), workspace_id: monitorWorkspace,
+        conversation_id: monitorConversation, interval_minutes: monitorInterval,
+      }))
+      await refresh()
+    } catch (e) { setError(String(e)) } finally { setBusy(false) }
+  }
+  async function monitorAction(id: string, value: string) {
+    setBusy(true); setError('')
+    try { await api(`/project-monitors/${id}/action`, json('POST', { action: value })); await refresh() }
+    catch (e) { setError(String(e)) } finally { setBusy(false) }
+  }
+  const eligibleTasks = tasks.filter(task => task.workspace_id === monitorWorkspace)
   return <div className="af-panel-page"><header><CalendarClock size={22} /><div><h1>自动化任务</h1><p>应用运行期间按设定时间创建 AgentFlow 任务。</p></div></header>
     <div className="af-panel-card"><h2>新建自动化任务</h2><div className="af-form-grid"><label>名称<input value={title} onChange={e => setTitle(e.target.value)} placeholder="例如：每日项目进度" /></label><label>首次运行时间<input type="datetime-local" value={runAt} onChange={e => setRunAt(e.target.value)} /></label><label>重复<select value={repeat} onChange={e => setRepeat(e.target.value)}><option value="once">仅一次</option><option value="daily">每天</option><option value="weekly">每周</option></select></label></div><label>执行指令<textarea value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="届时让 AgentFlow 完成什么？" /></label><button className="af-panel-primary" disabled={busy || !title.trim() || !prompt.trim() || !runAt} onClick={() => void create()}><Plus size={16} /> 创建任务</button></div>
     {error && <p className="af-panel-error" role="alert">{error}</p>}
     <h2 className="af-panel-list-title">已保存任务 · {items.length}</h2><div className="af-panel-list">{items.map(item => <article className="af-panel-card af-schedule" key={item.id}><div><strong>{item.title}</strong><p>{item.prompt}</p><small>{item.rrule === 'once' ? '仅一次' : item.rrule === 'daily' ? '每天' : '每周'} · 下次 {localDate(item.next_run_at)} · 上次 {localDate(item.last_run_at)}</small></div><div className="af-panel-actions">{item.last_task_id && <button onClick={() => openTask(item.last_task_id!)}>查看结果</button>}<button disabled={busy} onClick={() => void action(item.id, item.active ? 'pause' : 'resume')}>{item.active ? <Pause size={15} /> : <Play size={15} />}{item.active ? '暂停' : '启用'}</button><button disabled={busy} title="删除任务" onClick={() => void action(item.id, 'delete')}><Trash2 size={15} /></button></div></article>)}{items.length === 0 && <p className="af-panel-empty">还没有自动化任务。</p>}</div>
+    <h2 className="af-panel-list-title">项目进展监测 · {monitors.length}</h2>
+    <div className="af-panel-card af-monitor-form">
+      <p>订阅后只在出现新 Git 提交或该工作区的任务型 AgentFlow 工作完成时，向指定对话发送进展。普通聊天不会触发。创建时以当前进度为基线。</p>
+      <div className="af-monitor-grid">
+        <label>名称<input maxLength={80} value={monitorTitle} onChange={e => setMonitorTitle(e.target.value)} /></label>
+        <label>工作区<select value={monitorWorkspace} onChange={e => { setMonitorWorkspace(e.target.value); setMonitorConversation('') }}><option value="">选择工作区</option>{workspaces.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}</select></label>
+        <label>发送到对话<select value={monitorConversation} onChange={e => setMonitorConversation(e.target.value)}><option value="">选择已有对话</option>{eligibleTasks.map(task => <option key={task.id} value={task.id}>{task.goal.slice(0, 60)}</option>)}</select></label>
+        <label>检查间隔<select value={monitorInterval} onChange={e => setMonitorInterval(Number(e.target.value))}><option value={15}>15 分钟</option><option value={30}>30 分钟</option><option value={60}>1 小时</option><option value={180}>3 小时</option><option value={1440}>24 小时</option></select></label>
+      </div>
+      <button className="af-panel-primary" disabled={busy || !monitorTitle.trim() || !monitorWorkspace || !monitorConversation} onClick={() => void createMonitor()}><Plus size={16} /> 开始监测</button>
+    </div>
+    <div className="af-panel-list af-monitor-list">{monitors.map(item => <article className="af-panel-card af-schedule" key={item.id}><div><strong>{item.title}</strong><p>{item.workspace_name} · 发送到「{item.conversation_title.slice(0, 50)}」</p><small>{item.active ? `每 ${item.interval_minutes} 分钟检查 · 下次 ${localDate(item.next_check_at)}` : '已暂停'} · 上次 {localDate(item.last_checked_at)}</small>{item.last_error && <small className="af-panel-error">{item.last_error}</small>}</div><div className="af-panel-actions"><button onClick={() => openTask(item.conversation_id)}>打开对话</button><button disabled={busy || !item.active} onClick={() => void monitorAction(item.id, 'check')}>立即检查</button><button disabled={busy} onClick={() => void monitorAction(item.id, item.active ? 'pause' : 'resume')}>{item.active ? <Pause size={15} /> : <Play size={15} />}{item.active ? '暂停' : '启用'}</button><button disabled={busy} title="删除监测" onClick={() => void monitorAction(item.id, 'delete')}><Trash2 size={15} /></button></div></article>)}{monitors.length === 0 && <p className="af-panel-empty">尚未订阅项目进展。</p>}</div>
   </div>
 }
 

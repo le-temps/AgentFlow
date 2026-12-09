@@ -340,6 +340,7 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
                 emit(task_id, "user_questions_answered", question_id=question_id, answers=answers)
                 return {"answers": answers}
             time.sleep(0.5)
+        store.submit_user_answers(question_id, [])
         emit(task_id, "user_questions_skipped", question_id=question_id)
         return {"answers": []}
 

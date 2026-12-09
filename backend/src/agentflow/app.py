@@ -29,7 +29,7 @@ from agentflow.retrieval import knowledge
 
 from agentflow.runtime import compaction, python_harness
 
-from agentflow.scheduling import schedule
+from agentflow.scheduling import project_monitor, schedule
 
 
 async def _run_schedules():
@@ -41,6 +41,11 @@ async def _run_schedules():
         except Exception:
             import logging
             logging.getLogger(__name__).exception("Scheduled task dispatch failed")
+        try:
+            await asyncio.to_thread(project_monitor.process_due)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Project monitor dispatch failed")
         await asyncio.sleep(15)
 
 
@@ -122,6 +127,13 @@ class ScheduleInput(BaseModel):
 
 class ScheduleAction(BaseModel):
     action: str
+
+
+class ProjectMonitorInput(BaseModel):
+    title: str
+    workspace_id: str
+    conversation_id: str
+    interval_minutes: int = 60
 
 
 class PlanDecision(BaseModel):
@@ -253,6 +265,28 @@ def schedule_action(schedule_id: str, data: ScheduleAction):
         raise HTTPException(422, str(exc)) from exc
 
 
+@app.get("/api/project-monitors")
+def project_monitors():
+    return project_monitor.list_monitors()
+
+
+@app.post("/api/project-monitors")
+def create_project_monitor(data: ProjectMonitorInput):
+    try:
+        return project_monitor.create(data.title, data.workspace_id,
+                                      data.conversation_id, data.interval_minutes)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/project-monitors/{monitor_id}/action")
+def project_monitor_action(monitor_id: str, data: ScheduleAction):
+    try:
+        return project_monitor.action(monitor_id, data.action)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @app.get("/api/folders")
 def folders():
     folders = store.rows("SELECT * FROM folders ORDER BY created_at,name")
@@ -379,6 +413,20 @@ def get_task(task_id: str):
     if not item:
         raise HTTPException(404)
     return item
+
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str):
+    item = store.one("SELECT status FROM tasks WHERE id=?", (task_id,))
+    if not item:
+        raise HTTPException(404, "Conversation not found")
+    if item["status"] in {"queued", "running", "waiting_approval"}:
+        raise HTTPException(409, "Wait for the conversation to finish before deleting it")
+    with store.db() as connection:
+        connection.execute("DELETE FROM feishu_chats WHERE task_id=?", (task_id,))
+        connection.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+    dsh.forget_session(task_id)
+    return {"ok": True}
 
 
 @app.get("/api/tasks/{task_id}/goal")
@@ -546,6 +594,15 @@ def answer_questions(task_id: str, data: dict):
         raise HTTPException(404, "Question set not found")
     store.submit_user_answers(str(question_id), answers)
     return {"ok": True}
+
+
+@app.get("/api/tasks/{task_id}/questions")
+def pending_questions(task_id: str):
+    if not store.one("SELECT id FROM tasks WHERE id=?", (task_id,)):
+        raise HTTPException(404, "Conversation not found")
+    row = store.one("SELECT id,questions FROM user_questions WHERE task_id=? AND answers IS NULL "
+                    "ORDER BY created_at DESC,rowid DESC LIMIT 1", (task_id,))
+    return {"id": row["id"], "questions": json.loads(row["questions"])} if row else None
 
 
 @app.post("/api/tasks/{task_id}/feedback")
