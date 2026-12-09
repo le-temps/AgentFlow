@@ -23,7 +23,7 @@ def test_dsh_session_keeps_history_tools_and_events_across_restart():
         try:
             store.init()
             host = dsh_host.DshHost(build_tools=lambda session_id: engine._personal_tools(session_id, "public"))
-            host._run_prompt = dsh_bridge.make_run_prompt(host)
+            host._run_prompt = dsh_bridge.make_run_prompt(host, python_harness)
             session_id = host.rpc_session_create({})["sessionId"]
             seen = []
 
@@ -36,7 +36,7 @@ def test_dsh_session_keeps_history_tools_and_events_across_restart():
                 emit("harness_turn_completed", step=0)
                 return f"回答 {len(seen)}"
 
-            with patch.object(dsh_bridge.python_harness, "run_turn", side_effect=answer):
+            with patch.object(python_harness, "run_turn", side_effect=answer):
                 host.rpc_session_prompt({"sessionId": session_id,
                                          "content": [{"type": "text", "text": "第一句"}]})
                 for _ in range(200):
@@ -72,7 +72,7 @@ def test_background_worker_wakes_dsh_session():
         try:
             store.init()
             host = dsh_host.DshHost(build_tools=lambda session_id: engine._personal_tools(session_id, "public"))
-            host._run_prompt = dsh_bridge.make_run_prompt(host)
+            host._run_prompt = dsh_bridge.make_run_prompt(host, python_harness)
             host._run_worker = host._run_prompt
             engine._dsh_worker_wakeup = host.schedule_worker_result
             session_id = host.rpc_session_create({})["sessionId"]
@@ -93,7 +93,7 @@ def test_background_worker_wakes_dsh_session():
                 emit("harness_turn_completed", step=0)
                 return response
 
-            with patch.object(dsh_bridge.python_harness, "run_turn", side_effect=answer), patch.object(
+            with patch.object(python_harness, "run_turn", side_effect=answer), patch.object(
                     engine, "model", return_value="4"):
                 host.rpc_session_prompt({"sessionId": session_id,
                                          "content": [{"type": "text", "text": "算一下"}]})
@@ -128,7 +128,7 @@ def test_session_cancel_interrupts_running_turn():
         try:
             store.init()
             host = dsh_host.DshHost(build_tools=lambda sid: engine._personal_tools(sid, "public"))
-            host._run_prompt = dsh_bridge.make_run_prompt(host)
+            host._run_prompt = dsh_bridge.make_run_prompt(host, python_harness)
             session_id = host.rpc_session_create({})["sessionId"]
             cancelled_seen = []
 
@@ -138,7 +138,7 @@ def test_session_cancel_interrupts_running_turn():
                 cancelled_seen.append(True)
                 raise python_harness.TurnCancelled("cancelled")
 
-            with patch.object(dsh_bridge.python_harness, "run_turn", side_effect=blocking_turn):
+            with patch.object(python_harness, "run_turn", side_effect=blocking_turn):
                 host.rpc_session_prompt({"sessionId": session_id,
                                          "content": [{"type": "text", "text": "开始"}]})
                 for _ in range(100):
@@ -169,7 +169,7 @@ def test_concurrent_prompt_queues_instead_of_rejecting():
         try:
             store.init()
             host = dsh_host.DshHost(build_tools=lambda sid: engine._personal_tools(sid, "public"))
-            host._run_prompt = dsh_bridge.make_run_prompt(host)
+            host._run_prompt = dsh_bridge.make_run_prompt(host, python_harness)
             session_id = host.rpc_session_create({})["sessionId"]
             results = []
             gate = threading.Event()
@@ -184,7 +184,7 @@ def test_concurrent_prompt_queues_instead_of_rejecting():
                 emit("harness_turn_completed", step=0)
                 return f"回答{len(results)}"
 
-            with patch.object(dsh_bridge.python_harness, "run_turn", side_effect=answer):
+            with patch.object(python_harness, "run_turn", side_effect=answer):
                 host.rpc_session_prompt({"sessionId": session_id,
                                          "content": [{"type": "text", "text": "第一"}]})
                 for _ in range(100):

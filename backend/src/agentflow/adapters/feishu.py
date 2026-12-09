@@ -222,6 +222,16 @@ def _is_relevant(message) -> bool:
     return any(getattr(mention, "key", "") == bot_open_id for mention in mentions)
 
 
+def _is_allowed(sender) -> bool:
+    """Restrict the bot to FEISHU_ALLOWED_USERS (comma-separated open_ids); empty = open."""
+    allowed = os.getenv("FEISHU_ALLOWED_USERS", "").strip()
+    if not allowed:
+        return True
+    sender_id = getattr(sender, "sender_id", "") or ""
+    ids = {x.strip() for x in allowed.split(",") if x.strip()}
+    return not ids or sender_id in ids
+
+
 def _resolved_card(tool: str, decision: str) -> dict:
     """Build the in-place card update shown after the user decides (已批准/已拒绝)."""
     approved = decision == "approved"
@@ -309,6 +319,9 @@ def run(on_message, on_card_action=None) -> None:
               f"chat_id={getattr(message, 'chat_id', '')}", flush=True)
         if not message or not sender:
             return
+        if not _is_allowed(sender):
+            print("[feishu] dispatch: sender not allowed", flush=True)
+            return
         if not _is_relevant(message):
             print("[feishu] dispatch: filtered (not relevant)", flush=True)
             return
@@ -328,14 +341,14 @@ def run(on_message, on_card_action=None) -> None:
     client.start()
 
 
-def _handle_message(chat_id: str, text: str, message_id: str, chat_tasks: dict,
-                    chat_lock, engine, store, send, send_card=None) -> None:
-    """Route one Feishu message to AgentFlow and reply (extracted for testability)."""
+def _handle_message(chat_id: str, text: str, message_id: str, chat_lock, engine, store,
+                    send, send_card=None) -> None:
+    """Route one Feishu message to AgentFlow and reply (chat->task binding persisted)."""
     with chat_lock:
-        task_id = chat_tasks.get(chat_id)
+        task_id = store.feishu_chat_task(chat_id)
         if task_id is None or store.one("SELECT id FROM tasks WHERE id=?", (task_id,)) is None:
             task_id = engine.create(text, mode="agent", permission_mode=PERMISSION_MODE)
-            chat_tasks[chat_id] = task_id
+            store.feishu_chat_set(chat_id, task_id)
         else:
             engine.receive_message(task_id, text, mode="agent")
     # Wait for the agent turn to settle, then reply (bounded wait).
@@ -367,15 +380,13 @@ def run_bot() -> None:
     from agentflow import engine
     from agentflow.persistence import store
 
-    chat_tasks: dict[str, str] = {}
     chat_lock = threading.Lock()
 
     def on_message(chat_id: str, text: str, message_id: str) -> None:
         threading.Thread(target=_acknowledge_message, args=(message_id, text), daemon=True).start()
         threading.Thread(
             target=_handle_message,
-            args=(chat_id, text, message_id, chat_tasks, chat_lock, engine, store,
-                  send_text, send_approval_card),
+            args=(chat_id, text, message_id, chat_lock, engine, store, send_text, send_approval_card),
             daemon=True,
         ).start()
 

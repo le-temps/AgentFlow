@@ -32,6 +32,20 @@ from pypdf import PdfReader, PdfWriter
 from agentflow.persistence import store
 from agentflow.retrieval import chunking, vector
 
+
+def _ensure_paddle_cache() -> None:
+    """Redirect PaddlePaddle's model cache into the workspace.
+
+    ``~/.paddlex`` (HOME) is blocked by the sandbox, so model downloads and
+    their lock files fail with a permission error. Point the cache at the repo
+    so PaddleOCR/PP-StructureV3 can download and load models.
+    """
+    if "PADDLE_PDX_CACHE_HOME" not in os.environ:
+        os.environ["PADDLE_PDX_CACHE_HOME"] = str(Path(__file__).resolve().parents[4] / ".paddlex")
+
+
+_ensure_paddle_cache()
+
 ACCESS_LEVELS = ["public", "internal", "confidential", "secret"]
 
 _CJK = re.compile(r"[\u4e00-\u9fff]")
@@ -109,6 +123,68 @@ def _docx_heading_level(style: str) -> int | None:
     if match:
         return int(match.group(1))
     return None
+
+
+# ---------------------------------------------------------------- layout structure
+# PP-StructureV3 is a heavy, optional layout model: it turns a PDF into markdown
+# (headings, tables, formulas). It needs `paddlex[ocr]` and several downloaded
+# models; when unavailable we fall back to native text extraction + OCR.
+_structure_unavailable = False
+
+
+@lru_cache(maxsize=1)
+def _structure_pipeline():
+    from paddleocr import PPStructureV3
+    return PPStructureV3(
+        use_doc_orientation_classify=False,
+        use_doc_unwarping=False,
+        use_textline_orientation=False,
+        use_seal_recognition=False,
+        use_formula_recognition=False,
+        use_chart_recognition=False,
+        use_table_recognition=True,
+        format_block_content=True,
+    )
+
+
+def _extract_markdown(result) -> str:
+    """Pull the markdown string from a PP-StructureV3 result (defensive shapes)."""
+    for candidate in (result, getattr(result, "json", None), getattr(result, "res", None)):
+        if not isinstance(candidate, dict):
+            continue
+        md = candidate.get("markdown")
+        if isinstance(md, str) and md.strip():
+            return md.strip()
+        res = candidate.get("res")
+        if isinstance(res, dict) and isinstance(res.get("markdown"), str):
+            return res["markdown"].strip()
+    return ""
+
+
+def _pdf_markdown_parts(content: bytes) -> list[tuple[str, str]] | None:
+    """Convert PDF bytes to per-page markdown via the layout model; None if unavailable."""
+    global _structure_unavailable
+    if _structure_unavailable:
+        return None
+    try:
+        pipeline = _structure_pipeline()
+    except Exception:
+        _structure_unavailable = True
+        return None
+    with tempfile.TemporaryDirectory() as directory:
+        pdf_path = Path(directory) / "doc.pdf"
+        pdf_path.write_bytes(content)
+        try:
+            results = pipeline.predict(str(pdf_path))
+        except Exception:
+            _structure_unavailable = True
+            return None
+    parts = []
+    for i, result in enumerate(results):
+        md = _extract_markdown(result)
+        if md.strip():
+            parts.append((f"page {i + 1}", md))
+    return parts or None
 
 
 def parse(name: str, content: bytes):

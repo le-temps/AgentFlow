@@ -84,6 +84,14 @@ def test_is_relevant_group_requires_mention():
         assert not feishu._is_relevant(not_mentioned)
 
 
+def test_is_allowed():
+    with patch.dict(feishu.os.environ, {"FEISHU_ALLOWED_USERS": "ou_user1, ou_user2"}):
+        assert feishu._is_allowed(SimpleNamespace(sender_id="ou_user1"))
+        assert not feishu._is_allowed(SimpleNamespace(sender_id="ou_other"))
+    with patch.dict(feishu.os.environ, {}, clear=True):
+        assert feishu._is_allowed(SimpleNamespace(sender_id="ou_any"))
+
+
 def test_seen_dedup():
     feishu._dedup.clear()
     try:
@@ -101,17 +109,18 @@ def test_handle_message_creates_task_and_replies():
     engine = MagicMock()
     engine.create.return_value = "task-1"
     store = MagicMock()
+    store.feishu_chat_task.return_value = None
     store.one.return_value = None
     store.task.return_value = {"status": "completed", "result": "你好！"}
     sent = []
-    chat_tasks, chat_lock = {}, threading.Lock()
+    chat_lock = threading.Lock()
     with patch.object(feishu.time, "sleep", return_value=None):
-        feishu._handle_message("oc_123", "你好", "m1", chat_tasks, chat_lock, engine, store,
+        feishu._handle_message("oc_123", "你好", "m1", chat_lock, engine, store,
                                lambda chat_id, text, reply_to=None: sent.append((chat_id, text, reply_to)))
     assert engine.create.called
     assert engine.create.call_args[1]["mode"] == "agent"
     assert engine.create.call_args[1]["permission_mode"] == "ask"
-    assert chat_tasks["oc_123"] == "task-1"
+    assert store.feishu_chat_set.called
     assert sent == [("oc_123", "你好！", "m1")]
 
 
@@ -121,13 +130,13 @@ def test_handle_message_followup_reuses_task():
 
     engine = MagicMock()
     store = MagicMock()
+    store.feishu_chat_task.return_value = "task-1"
     store.one.return_value = {"id": "task-1"}
     store.task.return_value = {"status": "completed", "result": "回复2"}
     sent = []
-    chat_tasks = {"oc_123": "task-1"}
     chat_lock = threading.Lock()
     with patch.object(feishu.time, "sleep", return_value=None):
-        feishu._handle_message("oc_123", "继续", "m2", chat_tasks, chat_lock, engine, store,
+        feishu._handle_message("oc_123", "继续", "m2", chat_lock, engine, store,
                                lambda chat_id, text, reply_to=None: sent.append((chat_id, text, reply_to)))
     assert not engine.create.called
     assert engine.receive_message.called
@@ -141,12 +150,13 @@ def test_handle_message_waiting_approval_prompts_user():
     engine = MagicMock()
     engine.create.return_value = "task-1"
     store = MagicMock()
+    store.feishu_chat_task.return_value = None
     store.one.return_value = None
     store.task.return_value = {"status": "waiting_approval", "result": ""}
     sent = []
-    chat_tasks, chat_lock = {}, threading.Lock()
+    chat_lock = threading.Lock()
     with patch.object(feishu.time, "sleep", return_value=None):
-        feishu._handle_message("oc_123", "帮我跑个命令", "m3", chat_tasks, chat_lock, engine, store,
+        feishu._handle_message("oc_123", "帮我跑个命令", "m3", chat_lock, engine, store,
                                lambda chat_id, text, reply_to=None: sent.append((chat_id, text, reply_to)))
     assert sent and "授权" in sent[0][1]
 
@@ -158,15 +168,16 @@ def test_handle_message_waiting_approval_sends_card():
     engine = MagicMock()
     engine.create.return_value = "task-1"
     store = MagicMock()
+    store.feishu_chat_task.return_value = None
     store.one.return_value = None
     store.task.return_value = {"status": "waiting_approval", "result": ""}
     store.pending_approvals.return_value = [{"id": "ap-1", "tool": "run_command",
                                              "effect": "write", "arguments": "{}"}]
     cards = []
-    chat_tasks, chat_lock = {}, threading.Lock()
+    chat_lock = threading.Lock()
     with patch.object(feishu.time, "sleep", return_value=None):
         feishu._handle_message(
-            "oc_123", "帮我跑个命令", "m4", chat_tasks, chat_lock, engine, store,
+            "oc_123", "帮我跑个命令", "m4", chat_lock, engine, store,
             lambda chat_id, text, reply_to=None: None,
             send_card=lambda chat_id, tool, approval_id, task_id, message_id: cards.append(
                 (chat_id, tool, approval_id, task_id)))
