@@ -255,7 +255,13 @@ def schedule_action(schedule_id: str, data: ScheduleAction):
 
 @app.get("/api/folders")
 def folders():
-    return store.rows("SELECT * FROM folders ORDER BY created_at,name")
+    folders = store.rows("SELECT * FROM folders ORDER BY created_at,name")
+    counts = {r["folder_id"]: r["n"] for r in store.rows(
+        "SELECT folder_id, count(*) AS n FROM documents "
+        "WHERE folder_id IS NOT NULL GROUP BY folder_id")}
+    for folder in folders:
+        folder["document_count"] = counts.get(folder["id"], 0)
+    return folders
 
 
 @app.post("/api/folders")
@@ -287,8 +293,18 @@ def delete_folder(folder_id: str):
 
 
 @app.get("/api/documents")
-def documents():
-    return store.rows("SELECT id,folder_id,name,access_level,created_at FROM documents ORDER BY created_at DESC")
+def documents(folder_id: str | None = None, limit: int = 200, offset: int = 0):
+    limit = max(1, min(limit, 500))
+    offset = max(0, offset)
+    where = "WHERE folder_id = ?" if folder_id else ""
+    args = (folder_id, limit, offset) if folder_id else (limit, offset)
+    rows = store.rows(
+        f"SELECT id,folder_id,name,access_level,created_at FROM documents {where} "
+        "ORDER BY created_at DESC LIMIT ? OFFSET ?", args)
+    total = store.one(
+        f"SELECT count(*) AS n FROM documents {where}",
+        (folder_id,) if folder_id else ())["n"]
+    return {"documents": rows, "total": total}
 
 
 @app.post("/api/documents")

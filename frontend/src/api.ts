@@ -1,5 +1,6 @@
-export type Folder = { id: string; name: string; parent_id: string | null }
+export type Folder = { id: string; name: string; parent_id: string | null; document_count?: number }
 export type Document = { id: string; name: string; folder_id: string | null; access_level: string; created_at: string }
+export type DocumentPage = { documents: Document[]; total: number }
 export type Workspace = { id: string; name: string; path: string | null; created_at: string }
 export type TaskSummary = { id: string; goal: string; status: string; mode: string; route: string; workspace_id: string; created_at: string }
 export type Task = TaskSummary & { plan: string[]; result: string; cursor: number; access_level: string; permission_mode: 'read_only' | 'ask' | 'full'; plan_approval_required: number; model_name: string | null; conversation_summary: string; messages: { role: string; body: string }[] }
@@ -43,7 +44,8 @@ export const json = (method: string, body: unknown): RequestInit => ({
 })
 
 export const getFolders = () => api<Folder[]>('/folders')
-export const getDocuments = () => api<Document[]>('/documents')
+export const getDocuments = (limit = 200, offset = 0, folderId = '') =>
+  api<DocumentPage>(`/documents?limit=${limit}&offset=${offset}${folderId ? `&folder_id=${encodeURIComponent(folderId)}` : ''}`)
 export const getTasks = () => api<TaskSummary[]>('/tasks')
 export const getWorkspaces = () => api<Workspace[]>('/workspaces')
 export const getTask = (id: string) => api<Task>(`/tasks/${id}`)
