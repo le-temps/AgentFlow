@@ -32,7 +32,14 @@ vendor/
 .visual-server.out
 backend-run.err
 backend-run.log
+feishu-bot.err
+feishu-bot.out
 .python_harness.py.*/
+
+# One-off artifacts / eval tooling
+AgentFlow设计评审.pptx
+evals/promptfoo/
+.promptfoo-tmp/
 
 # Temp / pytest / staging directories
 pytest-of-*/
