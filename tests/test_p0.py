@@ -126,6 +126,24 @@ class P0Test(unittest.TestCase):
         self.assertTrue(store.rows("SELECT id FROM events WHERE task_id=? AND kind='citation_rejected'",
                                    (task_id,)))
 
+    def test_citation_may_omit_location_segment_prefix(self):
+        # Regression: models often cite just "char N" for a "text, char N" hit.
+        # The citation gate must accept this instead of degrading to raw excerpts.
+        knowledge.add_document(None, "facts.txt", b"PROJECT BUDGET 100 YUAN")
+        answers = iter([json.dumps(["PROJECT BUDGET"]),
+                        "Budget is 100 yuan [facts.txt, char 1]",
+                        json.dumps({"approved": True, "reason": "ok", "revision": "",
+                                    "follow_up_query": ""})])
+        with patch.object(engine, "model", side_effect=lambda _prompt, **_kwargs: next(answers)):
+            with patch.object(engine, "launch", side_effect=engine._work):
+                task_id = engine.create("What is the PROJECT BUDGET?")
+        item = store.task(task_id)
+        self.assertEqual(item["status"], "completed")
+        self.assertIn("100 yuan", item["result"])
+        self.assertNotIn("尚未形成可靠结论", item["result"])
+        self.assertFalse(store.rows(
+            "SELECT id FROM events WHERE task_id=? AND kind='citation_rejected'", (task_id,)))
+
     def test_follow_up_revision_is_reviewed_again(self):
         knowledge.add_document(None, "facts.txt", b"PROJECT BUDGET 100 YUAN")
         answers = iter([json.dumps(["PROJECT BUDGET"]), "Budget uncertain.",

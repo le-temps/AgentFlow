@@ -24,7 +24,9 @@ from agentflow.retrieval import knowledge
 
 
 def mock_model(case):
-    def respond(prompt, on_delta=None):
+    def respond(prompt, on_delta=None, **_kwargs):
+        # The engine forwards model_name/timeout kwargs to the model call; the
+        # mock must accept them or every agent degrades with a TypeError.
         if prompt.startswith("Return ONLY a JSON array"):
             return json.dumps([case["goal"]])
         if prompt.startswith("Review the draft"):

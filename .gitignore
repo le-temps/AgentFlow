@@ -24,6 +24,7 @@ vendor/
 # Local build / tooling artifacts
 .build-tmp/
 .tmp-build/
+frontend/.vite-temp/
 .pnpm-store/
 .edge-visual-profile/
 .visual-data/
@@ -48,6 +49,7 @@ tmp*/
 .ppt-work/
 jieba.cache
 .hf-cache/
+.paddlex/
 evals/rag_data/
 
 # Desktop runtime artifacts
