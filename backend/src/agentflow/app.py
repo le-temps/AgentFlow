@@ -399,6 +399,20 @@ def get_task(task_id: str):
     return item
 
 
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str):
+    item = store.one("SELECT status FROM tasks WHERE id=?", (task_id,))
+    if not item:
+        raise HTTPException(404, "Conversation not found")
+    if item["status"] in {"queued", "running", "waiting_approval"}:
+        raise HTTPException(409, "Wait for the conversation to finish before deleting it")
+    with store.db() as connection:
+        connection.execute("DELETE FROM feishu_chats WHERE task_id=?", (task_id,))
+        connection.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+    dsh.forget_session(task_id)
+    return {"ok": True}
+
+
 @app.get("/api/tasks/{task_id}/goal")
 def get_goal(task_id: str):
     if not store.task(task_id):
@@ -561,6 +575,15 @@ def answer_questions(task_id: str, data: dict):
         raise HTTPException(404, "Question set not found")
     store.submit_user_answers(str(question_id), answers)
     return {"ok": True}
+
+
+@app.get("/api/tasks/{task_id}/questions")
+def pending_questions(task_id: str):
+    if not store.one("SELECT id FROM tasks WHERE id=?", (task_id,)):
+        raise HTTPException(404, "Conversation not found")
+    row = store.one("SELECT id,questions FROM user_questions WHERE task_id=? AND answers IS NULL "
+                    "ORDER BY created_at DESC,rowid DESC LIMIT 1", (task_id,))
+    return {"id": row["id"], "questions": json.loads(row["questions"])} if row else None
 
 
 @app.post("/api/tasks/{task_id}/feedback")

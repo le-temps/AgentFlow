@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, BookOpen, CalendarClock, Check, ChevronDown, CirclePause, FileText, Folder, FolderPlus, LayoutPanelLeft, MoreHorizontal, PanelRightClose, PanelRightOpen, Play, Plus, Puzzle, Search, Settings2, Shield, Sparkles, Trash2, Upload } from 'lucide-react'
+import { ArrowUp, BookOpen, CalendarClock, Check, ChevronDown, ChevronRight, CirclePause, FileText, Folder, FolderPlus, LayoutPanelLeft, MoreHorizontal, PanelRightClose, PanelRightOpen, Play, Plus, Puzzle, Search, Settings2, Shield, Sparkles, Trash2, Upload } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ACCESS_LEVELS, ACCESS_LEVEL_LABELS, api, approveTool, getApprovals, getDocuments, getEvents, getFolders, getTask, getTasks, getWorkspaces, json, type Approval, type Document, type Folder as FolderType, type Task, type TaskSummary, type TraceEvent, type Workspace } from './api'
@@ -7,6 +7,7 @@ import { computeDesktopColumns } from './dsh-layout'
 import { TraceCompact, TraceView, TurnTrace, splitTurns } from './TraceView'
 import { AutomationsPanel, NewWorkspaceDialog, PluginsPanel } from './WorkbenchPanels'
 import { ComposerCommands, matchingCommands, type CommandId } from './ComposerCommands'
+import { QuestionCard, type PendingQuestions } from './QuestionCard'
 import './desktop.css'
 import './conversation.css'
 import './dsh-theme.css'
@@ -49,6 +50,7 @@ export default function DesktopApp() {
   const [viewport, setViewport] = useState(() => window.innerWidth)
   const [tasks, setTasks] = useState<TaskSummary[]>([])
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
+  const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Set<string>>(() => new Set())
   const [workspaceId, setWorkspaceId] = useState('agentflow')
   const [newWorkspaceOpen, setNewWorkspaceOpen] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
@@ -72,6 +74,7 @@ export default function DesktopApp() {
   const [task, setTask] = useState<Task | null>(null)
   const [events, setEvents] = useState<TraceEvent[]>([])
   const [approvals, setApprovals] = useState<Approval[]>([])
+  const [pendingQuestions, setPendingQuestions] = useState<PendingQuestions | null>(null)
   const [folders, setFolders] = useState<FolderType[]>([])
   const [documents, setDocuments] = useState<Document[]>([])
   const [folderId, setFolderId] = useState('')
@@ -90,9 +93,9 @@ export default function DesktopApp() {
   const refreshTask = useCallback(async (id: string) => {
     if (selectedRef.current !== id) return
     const request = ++taskRequest.current
-    const [item, trace, pendingApprovals] = await Promise.all([getTask(id), getEvents(id), getApprovals(id)])
+    const [item, trace, pendingApprovals, questions] = await Promise.all([getTask(id), getEvents(id), getApprovals(id), api<PendingQuestions | null>(`/tasks/${id}/questions`)])
     if (selectedRef.current !== id || request !== taskRequest.current) return
-    setTask(item); setEvents(trace); setApprovals(pendingApprovals)
+    setTask(item); setEvents(trace); setApprovals(pendingApprovals); setPendingQuestions(questions)
     setTasks(previous => previous.map(entry => entry.id === id ? { ...entry, status: item.status, goal: item.goal, route: item.route, workspace_id: item.workspace_id } : entry))
   }, [])
   function selectConversation(id: string | null) {
@@ -103,6 +106,7 @@ export default function DesktopApp() {
     setTask(null)
     setEvents([])
     setApprovals([])
+    setPendingQuestions(null)
     setFollowUp('')
     setCommandOpen(false)
     setCommandDialog(null)
@@ -141,6 +145,26 @@ export default function DesktopApp() {
     finally { setBusy(false) }
   }
 
+  async function deleteConversation(entry: TaskSummary) {
+    if (!confirm(`删除会话「${entry.goal}」？此操作无法撤销。`)) return
+    setError('')
+    try {
+      await api(`/tasks/${entry.id}`, { method: 'DELETE' })
+      if (selectedRef.current === entry.id) selectConversation(null)
+      await refreshList()
+    } catch (error) { setError(errorMessage(error)) }
+  }
+
+  async function answerQuestions(answers: { id: string; selected: string[]; custom?: string }[]) {
+    if (!selected || !pendingQuestions) return
+    setBusy(true); setError('')
+    try {
+      await api(`/tasks/${selected}/answer-questions`, json('POST', { question_id: pendingQuestions.id, answers }))
+      await refreshTask(selected)
+    } catch (error) { setError(errorMessage(error)) }
+    finally { setBusy(false) }
+  }
+
   const trace = useMemo(() => parseEvents(events), [events])
   const turns = useMemo(() => splitTurns(events), [events])
   const messageRows = useMemo(() => {
@@ -156,6 +180,8 @@ export default function DesktopApp() {
     .map(source => [`${source.document_id}:${source.location}`, source])).values())
   const visibleDocs = documents.filter(doc => !folderId || doc.folder_id === folderId)
   const openingConversation = Boolean(selected && !task)
+  const visibleWorkspaces = workspaces.some(space => space.id === 'agentflow') ? workspaces : [{ id: 'agentflow', name: '默认工作区', path: null, created_at: '' }, ...workspaces]
+  const knownWorkspaceIds = new Set(workspaces.map(space => space.id))
   const composerText = task ? followUp : goal
   const commandQuery = composerText.startsWith('/') ? composerText.slice(1) : ''
   const commandChoices = matchingCommands(commandQuery).filter(command => !command.needsConversation || Boolean(task))
@@ -331,9 +357,14 @@ export default function DesktopApp() {
           <button className={view === 'knowledge' ? 'active' : ''} onClick={() => setView('knowledge')}><BookOpen size={17} /> 知识库</button>
         </nav>
         <div className="af-rail-heading"><span>工作区</span><button title="新建工作区" aria-label="新建工作区" onClick={() => setNewWorkspaceOpen(true)}><FolderPlus size={17} /></button></div>
-        <div className="af-workspace-list">{workspaces.map(space => <div key={space.id}>
-          <button className={`af-workspace-name ${workspaceId === space.id && view === 'tasks' ? 'active' : ''}`} title={space.path || ''} onClick={() => { setWorkspaceId(space.id); selectConversation(null); setView('tasks') }}><Folder size={17} /><span>{space.name}</span></button>
-          {tasks.filter(entry => entry.workspace_id === space.id).map(entry => <button key={entry.id} className={`af-task-row ${selected === entry.id && view === 'tasks' ? 'selected' : ''}`} onClick={() => { setWorkspaceId(space.id); setView('tasks'); selectConversation(entry.id) }}><span>{entry.goal}</span></button>)}
+        <div className="af-workspace-list">{visibleWorkspaces.map(space => <div key={space.id}>
+          <button className={`af-workspace-name ${workspaceId === space.id && view === 'tasks' ? 'active' : ''}`} title={space.path || ''} aria-expanded={!collapsedWorkspaces.has(space.id)} onClick={() => { setWorkspaceId(space.id); setView('tasks'); setCollapsedWorkspaces(previous => { const next = new Set(previous); next.has(space.id) ? next.delete(space.id) : next.add(space.id); return next }) }}>
+            {collapsedWorkspaces.has(space.id) ? <ChevronRight size={15} /> : <ChevronDown size={15} />}<Folder size={17} /><span>{space.id === 'agentflow' ? '默认工作区' : space.name}</span>
+          </button>
+          {!collapsedWorkspaces.has(space.id) && tasks.filter(entry => entry.workspace_id === space.id || (space.id === 'agentflow' && !knownWorkspaceIds.has(entry.workspace_id))).map(entry => <div className={`af-task-item ${selected === entry.id && view === 'tasks' ? 'selected' : ''}`} key={entry.id}>
+            <button className="af-task-row" title={entry.goal} onClick={() => { setWorkspaceId(space.id); setView('tasks'); selectConversation(entry.id) }}><span>{entry.goal}</span></button>
+            <button className="af-task-delete" title={['queued', 'running', 'waiting_approval'].includes(entry.status) ? '运行中无法删除' : '删除会话'} aria-label={`删除会话：${entry.goal}`} disabled={['queued', 'running', 'waiting_approval'].includes(entry.status)} onClick={() => void deleteConversation(entry)}><Trash2 size={14} /></button>
+          </div>)}
         </div>)}{tasks.length === 0 && <p className="af-rail-empty">你的对话和任务会显示在这里</p>}</div>
         <div className="af-rail-bottom"><div className="af-avatar">AF</div><div><strong>个人 Agent</strong><small>对话、任务与本机资料</small></div><Settings2 size={16} /></div>
       </aside>
@@ -363,6 +394,7 @@ export default function DesktopApp() {
             {!task.result && liveDraft && <div className="af-message assistant"><div className="af-bubble af-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{liveDraft}</ReactMarkdown></div></div>}
             {!task.result && !liveDraft && ['queued', 'running', 'waiting_approval'].includes(task.status) && <div className="af-working"><span className="af-pulse" />{task.status === 'waiting_approval' ? '等待你确认执行计划' : '正在思考…'}</div>}
           </div>}
+          {task && pendingQuestions && <QuestionCard key={pendingQuestions.id} pending={pendingQuestions} busy={busy} onAnswer={answerQuestions} />}
           {task && approvals.length > 0 && <div className="af-approval-banner">{approvals.map(a => <div className="af-approval-item" key={a.id}><div className="af-approval-info"><strong>请求授权 · {a.tool}</strong><small>{a.effect} 操作</small><pre>{a.arguments}</pre></div><div className="af-approval-actions"><button className="af-approve" onClick={() => void decideApproval(a.id, 'approved')}>批准</button><button className="af-deny" onClick={() => void decideApproval(a.id, 'denied')}>拒绝</button></div></div>)}</div>}<div className="af-composer-shell" ref={composerShell}>
             {commandOpen && <ComposerCommands query={commandQuery} hasConversation={Boolean(task)} activeIndex={commandIndex} onSelect={id => void chooseCommand(id)} />}
             <div className="af-composer">
