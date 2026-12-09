@@ -1,7 +1,7 @@
 """Agentic search: query rewrite + evidence sufficiency + gap-driven iteration.
 
-The Deep Path of the retrieval layer, mirroring the JD 知医 Agentic Search
-controller: rewrite the query into retrieval variants, judge whether the merged
+The Deep Path of the retrieval layer, an agentic search controller: rewrite the
+query into retrieval variants, judge whether the merged
 evidence actually covers the question, and re-search only for explicit gaps
 (bounded rounds). Every model call degrades gracefully — without an API key the
 deep search collapses to the ordinary hybrid search.

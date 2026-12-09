@@ -1,6 +1,6 @@
 """Hybrid retrieval: jieba BM25 + dense vector + RRF fusion + rerank + adjacent expansion.
 
-Pipeline (grounded in the JD 知医 multi-recall / RRF / Cross-Encoder pattern):
+Pipeline (multi-recall BM25 + vector, RRF fusion, Cross-Encoder rerank):
 
     query → jieba segment → BM25 (FTS5 over segmented text)
                           ↘
