@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
-import { CalendarClock, FolderOpen, Keyboard, Pause, Play, Plus, Puzzle, RefreshCw, Trash2 } from 'lucide-react'
-import { api, getTasks, getWorkspaces, json, type TaskSummary, type Workspace as WorkspaceItem } from './api'
+import { BrainCircuit, CalendarClock, FolderOpen, Keyboard, Pause, Play, Plus, Puzzle, RefreshCw, Trash2 } from 'lucide-react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { api, getAgentActivity, getRecentAgentActivity, getTasks, getWorkspaces, json, setAgentLocations, syncAgentActivity, type AgentActivity, type AgentLocation, type TaskSummary, type Workspace as WorkspaceItem } from './api'
 
 type Schedule = { id: string; title: string; prompt: string; rrule: string; active: boolean; next_run_at: string | null; last_run_at: string | null; last_task_id: string | null }
 type ProjectMonitor = { id: string; title: string; workspace_id: string; workspace_name: string; conversation_id: string; conversation_title: string; interval_minutes: number; active: boolean; next_check_at: string; last_checked_at: string | null; last_message_id: string | null; last_error: string | null }
@@ -147,5 +149,118 @@ export function PluginsPanel() {
     return <section className="af-plugin-section"><h2>{title}</h2><div className="af-plugin-list">{items.map(tool => <div className="af-plugin-row" key={tool.name}><div className="af-plugin-icon"><Puzzle size={22} /></div><div className="af-plugin-copy"><strong>{tool.name}</strong><p title={tool.description}>{tool.description}</p></div>{tool.effect !== 'read' && <span className="af-plugin-tag">需批准</span>}</div>)}</div></section>
   }
   return <div className="af-panel-page af-plugin-page"><header><div><h1>插件</h1><p>查看个人 Agent 当前可用的工具与权限。</p></div><button className="af-plugin-refresh" disabled={loading} onClick={() => void refresh()}><RefreshCw size={17} /> 刷新</button></header>{error && <p className="af-panel-error" role="alert">{error}</p>}{section('内置工具', core)}{section('其他工具', others)}</div>
+}
+
+export function AgentMemoryPanel() {
+  const [brief, setBrief] = useState('')
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  const [recent, setRecent] = useState<AgentActivity[]>([])
+  const [locations, setLocations] = useState<AgentLocation[]>([])
+  const [overrides, setOverrides] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+
+  async function refresh() {
+    setError('')
+    try {
+      const [live, imported] = await Promise.all([getAgentActivity(), getRecentAgentActivity()])
+      setBrief(live.brief)
+      setNotes(live.notes)
+      setRecent(imported)
+      setLocations(live.locations)
+      setOverrides(live.overrides)
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+
+  useEffect(() => { void refresh() }, [])
+
+  async function importMemory() {
+    setBusy(true); setNotice(''); setError('')
+    try {
+      const result = await syncAgentActivity()
+      await refresh()
+      setNotice(`已导入 ${result.recorded} 条跨 Agent 活动`)
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  async function saveLocations() {
+    setBusy(true); setNotice(''); setError('')
+    try {
+      await setAgentLocations(overrides)
+      await refresh()
+      setNotice('位置已保存，下次刷新生效')
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  const byAgent = recent.reduce<Record<string, AgentActivity[]>>((acc, a) => {
+    ;(acc[a.agent] ||= []).push(a)
+    return acc
+  }, {})
+
+  return (
+    <div className="af-panel-page af-plugin-page">
+      <header>
+        <div><h1>跨 Agent 记忆</h1><p>读取本机 Codex / Claude / AgentFlow / WorkBuddy 的本地记忆，并导入到本地活动表。</p></div>
+        <div className="af-panel-actions">
+          <button className="af-plugin-refresh" disabled={busy} onClick={() => void refresh()}><RefreshCw size={17} /> 刷新</button>
+          <button className="af-panel-primary" disabled={busy} onClick={() => void importMemory()}><Plus size={16} /> 导入记忆</button>
+        </div>
+      </header>
+      {error && <p className="af-panel-error" role="alert">{error}</p>}
+      {notice && <p className="af-panel-error" role="status" style={{ color: 'var(--af-ok, #16a34a)' }}>{notice}</p>}
+      <div className="af-panel-card">
+        <h2>发现的 Agent 位置</h2>
+        {locations.map(loc => (
+          <div className="af-plugin-row" key={loc.agent}>
+            <div className="af-plugin-icon"><BrainCircuit size={18} /></div>
+            <div className="af-plugin-copy">
+              <strong>{loc.label} <span>{loc.found ? '✓ 已发现' : '✗ 未发现'}</span></strong>
+              <p title={loc.data_dir}>{loc.data_dir}</p>
+              <small>{loc.binary ? `CLI：${loc.binary} · ` : ''}环境变量：{loc.override_env}</small>
+              <input
+                value={overrides[loc.agent] || ''}
+                placeholder="留空用默认路径"
+                onChange={e => setOverrides(prev => ({ ...prev, [loc.agent]: e.target.value }))}
+                aria-label={`${loc.label} 位置`}
+                style={{ width: '100%', marginTop: 6 }}
+              />
+            </div>
+          </div>
+        ))}
+        <div className="af-panel-actions"><button className="af-panel-primary" disabled={busy} onClick={() => void saveLocations()}>保存位置</button></div>
+      </div>
+      <div className="af-panel-card af-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{brief}</ReactMarkdown></div>
+      {Object.keys(notes).length > 0 && (
+        <div className="af-panel-card">
+          <h2>跳过 / 受限的来源</h2>
+          {Object.entries(notes).map(([name, note]) => <p key={name}><strong>{name}</strong> — {note}</p>)}
+        </div>
+      )}
+      <h2 className="af-panel-list-title">已导入活动 · {recent.length}</h2>
+      <div className="af-panel-list">
+        {Object.entries(byAgent).map(([agent, items]) => (
+          <section className="af-plugin-section" key={agent}>
+            <h2>{agent}</h2>
+            <div className="af-plugin-list">
+              {items.slice(0, 20).map((a, i) => (
+                <div className="af-plugin-row" key={i}>
+                  <div className="af-plugin-icon"><BrainCircuit size={18} /></div>
+                  <div className="af-plugin-copy">
+                    <strong>{a.title || '(无标题)'}</strong>
+                    <p title={a.summary}>{a.summary || a.title}</p>
+                    <small>{a.happened_at ? new Date(a.happened_at).toLocaleString('zh-CN', { hour12: false }) : '时间未知'}</small>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
+        {recent.length === 0 && <p className="af-panel-empty">还没有导入任何跨 Agent 活动。</p>}
+      </div>
+    </div>
+  )
 }
 

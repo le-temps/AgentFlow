@@ -21,7 +21,7 @@ from agentflow.delegation import worker_jobs
 
 from agentflow.infra import workspace
 
-from agentflow.memory import goal as goal_domain
+from agentflow.memory import agent_memory, goal as goal_domain
 
 from agentflow.persistence import store
 
@@ -391,6 +391,34 @@ def models():
     current = os.getenv("AGENTFLOW_MODEL_NAME", "gpt-4o-mini")
     configured = [name.strip() for name in os.getenv("AGENTFLOW_MODEL_CHOICES", "").split(",") if name.strip()]
     return {"current": current, "choices": list(dict.fromkeys([current, *configured]))}
+
+
+@app.get("/api/agent-activity")
+def agent_activity():
+    activities, notes = agent_memory.collect()
+    return {
+        "brief": agent_memory.render_brief(activities, notes),
+        "activities": [agent_memory.asdict(a) for a in activities],
+        "notes": notes,
+        "locations": agent_memory.agent_locations.locations_report(),
+        "overrides": agent_memory.agent_locations.overrides_report(),
+    }
+
+
+@app.put("/api/agent-locations")
+def set_agent_locations(data: dict):
+    return agent_memory.agent_locations.set_overrides(data)
+
+
+@app.post("/api/agent-activity/sync")
+def sync_agent_activity():
+    activities, _ = agent_memory.collect()
+    return store.agent_activity_record([a.to_row() for a in activities])
+
+
+@app.get("/api/agent-activity/recent")
+def recent_agent_activity(agent: str | None = None, limit: int = 50):
+    return store.agent_activity_recent(limit, agent)
 
 
 @app.post("/api/tasks")

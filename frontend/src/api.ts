@@ -53,3 +53,19 @@ export const getEvents = (id: string) => api<TraceEvent[]>(`/tasks/${id}/events`
 export const getApprovals = (id: string) => api<Approval[]>(`/tasks/${id}/approvals`)
 export const approveTool = (id: string, approvalId: string, decision: 'approved' | 'denied') =>
   api(`/tasks/${id}/approve-tool`, json('POST', { approval_id: approvalId, decision }))
+
+export type AgentActivity = {
+  agent: string; session_id: string; title: string; summary: string
+  happened_at: string; source: string; project: string; status: string
+}
+export type AgentLocation = {
+  agent: string; label: string; data_dir: string; found: boolean
+  sources: string[]; override_env: string; binary: string | null
+}
+export const getAgentActivity = () =>
+  api<{ brief: string; activities: AgentActivity[]; notes: Record<string, string>; locations: AgentLocation[]; overrides: Record<string, string> }>('/agent-activity')
+export const syncAgentActivity = () => api<{ recorded: number }>('/agent-activity/sync', json('POST', {}))
+export const getRecentAgentActivity = (agent?: string, limit = 50) =>
+  api<AgentActivity[]>(`/agent-activity/recent?${agent ? `agent=${encodeURIComponent(agent)}&` : ''}limit=${limit}`)
+export const setAgentLocations = (overrides: Record<string, string>) =>
+  api<Record<string, string>>('/agent-locations', json('PUT', overrides))

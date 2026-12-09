@@ -16,8 +16,15 @@ from dataclasses import dataclass, asdict, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agentflow.memory import agent_locations
+
 ROOT = Path(__file__).resolve().parents[4]          # repo root
 DATA_DIR = ROOT / "data"
+
+
+def _data_dir(agent: str) -> Path:
+    """Resolved on-disk location for an agent (auto-discovered, overridable)."""
+    return agent_locations.discover()[agent].data_dir
 
 
 @dataclass
@@ -79,7 +86,7 @@ def _first_line(text: str, width: int = 80) -> str:
 # ---------------------------------------------------------------- codex
 def parse_codex_sessions(limit: int = 40) -> tuple[list[AgentActivity], str]:
     """Codex `~/.codex/session_index.jsonl`: {id, thread_name, updated_at}."""
-    path = Path.home() / ".codex" / "session_index.jsonl"
+    path = _data_dir("codex") / "session_index.jsonl"
     if not path.is_file():
         return [], f"codex session_index missing ({path})"
     acts: list[AgentActivity] = []
@@ -98,7 +105,7 @@ def parse_codex_sessions(limit: int = 40) -> tuple[list[AgentActivity], str]:
 
 def parse_codex_history(limit: int = 40) -> tuple[list[AgentActivity], str]:
     """Codex `~/.codex/history.jsonl`: recent prompts (schema varies)."""
-    path = Path.home() / ".codex" / "history.jsonl"
+    path = _data_dir("codex") / "history.jsonl"
     if not path.is_file():
         return [], f"codex history missing ({path})"
     acts: list[AgentActivity] = []
@@ -123,7 +130,7 @@ def parse_codex_history(limit: int = 40) -> tuple[list[AgentActivity], str]:
 
 def parse_codex_memories(limit: int = 40) -> tuple[list[AgentActivity], str]:
     """Codex `~/.codex/memories_1.sqlite`: best-effort, schema unknown."""
-    path = Path.home() / ".codex" / "memories_1.sqlite"
+    path = _data_dir("codex") / "memories_1.sqlite"
     if not path.is_file():
         return [], f"codex memories missing ({path})"
     acts: list[AgentActivity] = []
@@ -160,7 +167,7 @@ def parse_codex_memories(limit: int = 40) -> tuple[list[AgentActivity], str]:
 # ---------------------------------------------------------------- claude
 def parse_claude_history(limit: int = 40) -> tuple[list[AgentActivity], str]:
     """Claude `~/.claude/history.jsonl`: {display, timestamp(ms), project, sessionId}."""
-    path = Path.home() / ".claude" / "history.jsonl"
+    path = _data_dir("claude") / "history.jsonl"
     if not path.is_file():
         return [], f"claude history missing ({path})"
     acts: list[AgentActivity] = []
@@ -183,7 +190,7 @@ def parse_claude_history(limit: int = 40) -> tuple[list[AgentActivity], str]:
 # ---------------------------------------------------------------- agentflow
 def parse_agentflow_tasks(limit: int = 40) -> tuple[list[AgentActivity], str]:
     """AgentFlow's own SQLite: recent tasks (goal, status, created_at)."""
-    path = DATA_DIR / "agentflow.sqlite3"
+    path = _data_dir("agentflow")
     if not path.is_file():
         return [], f"agentflow db missing ({path})"
     acts: list[AgentActivity] = []
@@ -210,7 +217,7 @@ def parse_agentflow_tasks(limit: int = 40) -> tuple[list[AgentActivity], str]:
 # ---------------------------------------------------------------- workbuddy
 def parse_workbuddy(limit: int = 20) -> tuple[list[AgentActivity], str]:
     """workbuddy's `.workbuddy/memory/` text files (best-effort)."""
-    base = ROOT / ".workbuddy"
+    base = _data_dir("workbuddy")
     if not base.is_dir():
         return [], f"workbuddy missing ({base})"
     acts: list[AgentActivity] = []
