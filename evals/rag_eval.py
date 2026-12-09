@@ -53,10 +53,10 @@ def build(corpus: str, passages: int | None, queries: int | None, seed: int) -> 
     print(f"[build] corpus={corpus} passages={passages or 'all'} queries={queries or 'all'} ...")
     corpus_ds = datasets.load_dataset(f"BeIR/{corpus}", "corpus")
     query_ds = datasets.load_dataset(f"BeIR/{corpus}", "queries")
-    qrel_ds = datasets.load_dataset(f"BeIR/{corpus}", "qrels")
+    qrel_ds = datasets.load_dataset(f"BeIR/{corpus}-qrels")
 
     corpus_iter = corpus_ds["corpus"] if "corpus" in corpus_ds else next(iter(corpus_ds.values()))
-    query_iter = query_ds["queries"] if "queries" in query_ds else next(iter(query_ds.values()))
+    query_iter = query_ds["test"] if "test" in query_ds else next(iter(query_ds.values()))
     qrel_iter = qrel_ds["test"] if "test" in qrel_ds else next(iter(qrel_ds.values()))
 
     if passages:
@@ -82,40 +82,70 @@ def build(corpus: str, passages: int | None, queries: int | None, seed: int) -> 
 
 
 # -------------------------------------------------------------------- ingest
-def ingest(corpus: str, batch_embed: int = 128) -> None:
+def ingest(corpus: str, batch_embed: int = 128, batch_size: int = 1000) -> None:
     from agentflow.persistence import store
-    from agentflow.retrieval import knowledge, vector
+    from agentflow.retrieval import knowledge
 
     store.DB_PATH = DATA / corpus / "agentflow.sqlite3"
     store.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     store.init()
-    passages = _load_jsonl(corpus_path(corpus, "passages"))
-    print(f"[ingest] 灌入 {len(passages)} 段落（每个段落 = 独立文档 + 1 chunk）...")
 
-    with store.db() as c:
-        for p in passages:
-            doc_id = store.new_id()
-            c.execute("INSERT INTO documents(id,folder_id,name,body,access_level) VALUES(?,?,?,?,?)",
-                      (doc_id, None, p["id"], p["text"], "public"))
-            c.execute("INSERT INTO chunks(id,document_id,location,body,heading,start,end,body_seg) "
-                      "VALUES(?,?,?,?,?,?,?,?)",
-                      (p["id"], doc_id, "text, char 1", p["text"], p.get("title", ""),
-                       0, len(p["text"]), knowledge.segment_text(p["text"])))
+    def insert_batch(batch: list[dict]) -> None:
+        with store.db() as c:
+            for p in batch:
+                doc_id = store.new_id()
+                c.execute("INSERT INTO documents(id,folder_id,name,body,access_level) VALUES(?,?,?,?,?)",
+                          (doc_id, None, p["id"], p["text"], "public"))
+                c.execute("INSERT INTO chunks(id,document_id,location,body,heading,start,end,body_seg) "
+                          "VALUES(?,?,?,?,?,?,?,?)",
+                          (p["id"], doc_id, "text, char 1", p["text"], p.get("title", ""),
+                           0, len(p["text"]), knowledge.segment_text(p["text"])))
+
+    path = corpus_path(corpus, "passages")
+    total = 0
+    batch: list[dict] = []
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            batch.append(json.loads(line))
+            if len(batch) >= batch_size:
+                insert_batch(batch)
+                total += len(batch)
+                batch = []
+                print(f"[ingest] {total} ...", flush=True)
+        if batch:
+            insert_batch(batch)
+            total += len(batch)
 
     if knowledge.embeddings_available():
         from agentflow.runtime import gateway
-        print("[ingest] 计算 embedding（批量，每批 %d）..." % batch_embed)
-        ids = [p["id"] for p in passages]
-        texts = [p["text"] for p in passages]
-        with store.db() as c:
-            for i in range(0, len(ids), batch_embed):
-                for pid, vec in zip(ids[i:i + batch_embed], gateway.embed(texts[i:i + batch_embed])):
-                    if vec:
-                        c.execute("INSERT INTO chunk_embeddings(chunk_id,dim,vector) VALUES(?,?,?)",
-                                  (pid, len(vec), vector.pack(vec)))
+        from agentflow.retrieval import vector
+        print(f"[ingest] 计算 embedding（批量 {batch_embed}）...")
+        with path.open(encoding="utf-8") as f:
+            ids, texts = [], []
+            for line in f:
+                p = json.loads(line)
+                ids.append(p["id"])
+                texts.append(p["text"])
+                if len(ids) >= batch_embed:
+                    _embed_batch(gateway, vector, store, ids, texts)
+                    ids, texts = [], []
+            if ids:
+                _embed_batch(gateway, vector, store, ids, texts)
     else:
         print("[ingest] 无 API key，跳过向量，仅 BM25")
-    print(f"[ingest] 完成：{len(passages)} docs + chunks 入库")
+    print(f"[ingest] 完成：{total} docs + chunks 入库")
+
+
+def _embed_batch(gateway, vector, store, ids, texts) -> None:
+    vecs = gateway.embed(texts)
+    with store.db() as c:
+        for pid, vec in zip(ids, vecs):
+            if vec:
+                c.execute("INSERT INTO chunk_embeddings(chunk_id,dim,vector) VALUES(?,?,?)",
+                          (pid, len(vec), vector.pack(vec)))
 
 
 # ---------------------------------------------------------------------- eval

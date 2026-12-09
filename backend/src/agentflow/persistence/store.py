@@ -18,6 +18,7 @@ def db():
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys=ON")
     connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA temp_store=MEMORY")
     try:
         yield connection
         connection.commit()
