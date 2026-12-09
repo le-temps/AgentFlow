@@ -10,16 +10,18 @@ from agentflow.persistence import store
 from agentflow.retrieval import knowledge
 
 
-def test_add_document_dedups_by_content():
+def test_add_document_dedups_only_identical_uploads():
     temp = tempfile.TemporaryDirectory()
     old = store.DB_PATH
     store.DB_PATH = Path(temp.name) / "docs.sqlite3"
     try:
         store.init()
         first = knowledge.add_document(None, "a.txt", "相同的正文内容".encode("utf-8"))
-        second = knowledge.add_document(None, "b.txt", "相同的正文内容".encode("utf-8"))
-        assert first == second  # same content -> same identity
-        assert len(store.rows("SELECT id FROM documents")) == 1
+        again = knowledge.add_document(None, "a.txt", "相同的正文内容".encode("utf-8"))
+        other = knowledge.add_document(None, "b.txt", "相同的正文内容".encode("utf-8"))
+        assert first == again   # identical content AND name -> same identity
+        assert other != first   # same content, different name -> distinct identity
+        assert len(store.rows("SELECT id FROM documents")) == 2
     finally:
         store.DB_PATH = old
         temp.cleanup()

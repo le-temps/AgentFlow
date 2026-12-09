@@ -46,6 +46,19 @@ class AccessTest(unittest.TestCase):
         secret_hits = knowledge.search("薪资", clearance="secret")
         self.assertIn("secret.txt", [h["document"] for h in secret_hits])
 
+    def test_same_content_different_level_stays_distinct(self):
+        public_id = knowledge.add_document(None, "policy.txt", "薪资方案公开说明。".encode(),
+                                           access_level="public")
+        secret_id = knowledge.add_document(None, "policy.txt", "薪资方案公开说明。".encode(),
+                                           access_level="secret")
+        self.assertNotEqual(public_id, secret_id)
+        self.assertEqual(store.one("SELECT access_level FROM documents WHERE id=?",
+                                   (secret_id,))["access_level"], "secret")
+        public_hits = knowledge.search("薪资", clearance="public")
+        hit_docs = {h["document_id"] for h in public_hits}
+        self.assertIn(public_id, hit_docs)
+        self.assertNotIn(secret_id, hit_docs)
+
     def test_task_at_public_clearance_does_not_leak_secret_source(self):
         knowledge.add_document(None, "secret.txt", b"Salary plan: 600000 yuan.",
                                access_level="secret")

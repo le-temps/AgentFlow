@@ -153,9 +153,15 @@ def add_document(folder_id, name, content, access_level="public"):
     if not body.strip():
         raise ValueError("No extractable text found")
     content_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    existing = store.one("SELECT id FROM documents WHERE content_hash=?", (content_hash,))
+    # Dedup only a genuine re-upload: identical content AND identical identity.
+    # The same body under a different name / folder / access level is a distinct
+    # document — content-addressing must never merge identities or downgrade access.
+    existing = store.one(
+        "SELECT id FROM documents WHERE content_hash=? AND name=? "
+        "AND access_level=? AND folder_id IS ?",
+        (content_hash, name, access_level, folder_id))
     if existing:
-        return existing["id"]  # content-addressed dedup
+        return existing["id"]
     doc_id = store.new_id()
     chunk_rows = []
     for location, text in parts:
