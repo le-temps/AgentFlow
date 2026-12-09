@@ -37,12 +37,22 @@ def init():
           content_hash TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS chunks (
           id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-          location TEXT NOT NULL, body TEXT NOT NULL);
+          location TEXT NOT NULL, body TEXT NOT NULL,
+          heading TEXT NOT NULL DEFAULT '', start INTEGER NOT NULL DEFAULT 0,
+          end INTEGER NOT NULL DEFAULT 0, body_seg TEXT NOT NULL DEFAULT '');
         CREATE VIRTUAL TABLE IF NOT EXISTS chunk_search USING fts5(body, content='chunks', content_rowid='rowid');
         CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
           INSERT INTO chunk_search(rowid,body) VALUES(new.rowid,new.body); END;
         CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
           INSERT INTO chunk_search(chunk_search,rowid,body) VALUES('delete',old.rowid,old.body); END;
+        CREATE VIRTUAL TABLE IF NOT EXISTS chunk_search_zh USING fts5(body_seg, content='chunks', content_rowid='rowid');
+        CREATE TRIGGER IF NOT EXISTS chunks_zh_ai AFTER INSERT ON chunks BEGIN
+          INSERT INTO chunk_search_zh(rowid,body_seg) VALUES(new.rowid,new.body_seg); END;
+        CREATE TRIGGER IF NOT EXISTS chunks_zh_ad AFTER DELETE ON chunks BEGIN
+          INSERT INTO chunk_search_zh(chunk_search_zh,rowid,body_seg) VALUES('delete',old.rowid,old.body_seg); END;
+        CREATE TABLE IF NOT EXISTS chunk_embeddings (
+          chunk_id TEXT PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
+          dim INTEGER NOT NULL, vector BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS tasks (
           id TEXT PRIMARY KEY, goal TEXT NOT NULL, status TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '[]',
           result TEXT NOT NULL DEFAULT '', cursor INTEGER NOT NULL DEFAULT 0,
@@ -156,6 +166,14 @@ def init():
             c.execute("ALTER TABLE workspaces ADD COLUMN path TEXT")
         c.execute("UPDATE workspaces SET path=? WHERE id='agentflow' AND path IS NULL",
                   (str(Path(__file__).resolve().parents[4]),))
+        # Hybrid-RAG schema additions: structure fields + jieba-segmented FTS column.
+        chunk_columns = {row["name"] for row in c.execute("PRAGMA table_info(chunks)")}
+        for name, ddl in (("heading", "TEXT NOT NULL DEFAULT ''"),
+                          ("start", "INTEGER NOT NULL DEFAULT 0"),
+                          ("end", "INTEGER NOT NULL DEFAULT 0"),
+                          ("body_seg", "TEXT NOT NULL DEFAULT ''")):
+            if name not in chunk_columns:
+                c.execute(f"ALTER TABLE chunks ADD COLUMN {name} {ddl}")
         # Existing P0 databases must remain readable after adding the approval fields.
         columns = {row["name"] for row in c.execute("PRAGMA table_info(tasks)")}
         schedule_columns = {row["name"] for row in c.execute("PRAGMA table_info(schedules)")}
@@ -528,3 +546,16 @@ def reconstruct_tool_exchanges(task_id):
             history.append({"role": "tool", "tool_call_id": payload.get("call_id"),
                             "content": content})
     return history
+
+
+def feishu_chat_task(chat_id):
+    """Return the AgentFlow task bound to a Feishu chat, or None."""
+    row = one("SELECT task_id FROM feishu_chats WHERE chat_id=?", (chat_id,))
+    return row["task_id"] if row else None
+
+
+def feishu_chat_set(chat_id, task_id):
+    """Bind a Feishu chat to its AgentFlow task (persists across bot restarts)."""
+    run("INSERT INTO feishu_chats(chat_id,task_id) VALUES(?,?) "
+        "ON CONFLICT(chat_id) DO UPDATE SET task_id=excluded.task_id, "
+        "updated_at=CURRENT_TIMESTAMP", (chat_id, task_id))

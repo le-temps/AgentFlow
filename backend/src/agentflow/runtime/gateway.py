@@ -68,3 +68,45 @@ def model(prompt, on_delta=None, model_name=None, timeout_seconds=None):
                            if item.get("type") == "message" for part in item.get("content", [])
                            if part.get("type") == "output_text")
         return data["choices"][0]["message"]["content"]
+
+
+def embed(texts, model_name=None):
+    """Return dense vectors for `texts` via the OpenAI-compatible /embeddings endpoint.
+
+    Uses AGENTFLOW_EMBEDDING_MODEL (default text-embedding-v1) with the same API
+    key and base URL as chat.
+    """
+    key = os.getenv("AGENTFLOW_MODEL_API_KEY")
+    if not key:
+        raise RuntimeError("Set AGENTFLOW_MODEL_API_KEY to compute embeddings")
+    base = os.getenv("AGENTFLOW_MODEL_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    name = model_name or os.getenv("AGENTFLOW_EMBEDDING_MODEL", "text-embedding-v1")
+    payload = {"model": name, "input": texts}
+    request = urllib.request.Request(
+        base + "/embeddings", json.dumps(payload).encode(),
+        {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=90) as response:
+        data = json.load(response)
+    return [item.get("embedding") or [] for item in (data.get("data") or [])]
+
+
+def rerank(query, documents, model_name=None, top_n=None):
+    """Re-score `documents` against `query` via a /rerank endpoint.
+
+    Uses AGENTFLOW_RERANK_MODEL (default bge-reranker-v2-m3). Response shape is
+    the SiliconFlow/Cohere-style ``{results: [{index, relevance_score}]}``.
+    """
+    key = os.getenv("AGENTFLOW_MODEL_API_KEY")
+    if not key:
+        raise RuntimeError("Set AGENTFLOW_MODEL_API_KEY to rerank")
+    base = os.getenv("AGENTFLOW_MODEL_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    name = model_name or os.getenv("AGENTFLOW_RERANK_MODEL", "bge-reranker-v2-m3")
+    payload = {"model": name, "query": query, "documents": documents}
+    if top_n:
+        payload["top_n"] = top_n
+    request = urllib.request.Request(
+        base + "/rerank", json.dumps(payload).encode(),
+        {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=90) as response:
+        data = json.load(response)
+    return data.get("results") or []

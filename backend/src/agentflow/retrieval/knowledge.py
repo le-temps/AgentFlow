@@ -1,4 +1,18 @@
-"""Document parsing, chunking, and local full-text retrieval."""
+"""Hybrid retrieval: jieba BM25 + dense vector + RRF fusion + rerank + adjacent expansion.
+
+Pipeline (grounded in the JD 知医 multi-recall / RRF / Cross-Encoder pattern):
+
+    query → jieba segment → BM25 (FTS5 over segmented text)
+                          ↘
+                           RRF fusion → (optional API bge-reranker) → adjacent chunk expansion
+                          ↗
+    query → API embedding → dense cosine top-k (numpy brute-force)
+
+Every stage degrades gracefully: without an API key the vector and rerank legs
+are skipped and retrieval falls back to jieba BM25 only.
+"""
+
+from __future__ import annotations
 
 import hashlib
 import io
@@ -11,20 +25,45 @@ from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+import jieba
+import numpy as np
 from pypdf import PdfReader, PdfWriter
 
 from agentflow.persistence import store
+from agentflow.retrieval import chunking, vector
 
 ACCESS_LEVELS = ["public", "internal", "confidential", "secret"]
+
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+_ASCII = re.compile(r"[a-zA-Z0-9]")
 
 
 def allowed_levels(clearance):
     """Levels a task with this clearance may read; unknown clearance fails closed."""
     if clearance not in ACCESS_LEVELS:
         clearance = "public"
-    return ACCESS_LEVELS[:ACCESS_LEVELS.index(clearance) + 1]
+    return ACCESS_LEVELS[: ACCESS_LEVELS.index(clearance) + 1]
 
 
+def segment(text: str) -> list[str]:
+    """jieba search-mode tokenize, keeping CJK words and ASCII/numeric tokens.
+
+    ``lcut_for_search`` splits compound words into searchable sub-words (e.g.
+    「预算表」→「预算」「表」), so a query for a sub-word still matches.
+    """
+    tokens = []
+    for tok in jieba.lcut_for_search(text):
+        tok = tok.strip()
+        if tok and (_CJK.search(tok) or _ASCII.search(tok)):
+            tokens.append(tok)
+    return tokens
+
+
+def segment_text(text: str) -> str:
+    return " ".join(segment(text))
+
+
+# ---------------------------------------------------------------- OCR / parse
 @lru_cache(maxsize=1)
 def _ocr_pipeline():
     if os.name == "nt":
@@ -90,6 +129,22 @@ def parse(name: str, content: bytes):
     raise ValueError("Only PDF, DOCX and TXT files are supported")
 
 
+# ---------------------------------------------------------------- embedding
+def embeddings_available() -> bool:
+    return bool(os.getenv("AGENTFLOW_MODEL_API_KEY"))
+
+
+def _embed(texts: list[str]) -> list[list[float]]:
+    from agentflow.runtime import gateway
+    return gateway.embed(texts)
+
+
+def _rerank(query: str, documents: list[str], top_n: int | None = None):
+    from agentflow.runtime import gateway
+    return gateway.rerank(query, documents, top_n=top_n)
+
+
+# ---------------------------------------------------------------- indexing
 def add_document(folder_id, name, content, access_level="public"):
     if access_level not in ACCESS_LEVELS:
         access_level = "public"
@@ -102,49 +157,130 @@ def add_document(folder_id, name, content, access_level="public"):
     if existing:
         return existing["id"]  # content-addressed dedup
     doc_id = store.new_id()
+    chunk_rows = []
+    for location, text in parts:
+        for ch in chunking.chunk_text(text, location=location):
+            chunk_rows.append((store.new_id(), doc_id,
+                               f"{ch.location}, char {ch.start + 1}", ch.text,
+                               ch.heading, ch.start, ch.end, segment_text(ch.text)))
     with store.db() as c:
         c.execute("INSERT INTO documents(id,folder_id,name,body,access_level,content_hash) "
                   "VALUES(?,?,?,?,?,?)",
                   (doc_id, folder_id, name, body, access_level, content_hash))
-        for location, text in parts:
-            for offset in range(0, len(text), 800):
-                chunk = text[offset:offset + 1000].strip()
-                if chunk:
-                    c.execute("INSERT INTO chunks(id,document_id,location,body) VALUES(?,?,?,?)",
-                              (store.new_id(), doc_id, f"{location}, char {offset + 1}", chunk))
+        for row in chunk_rows:
+            c.execute("INSERT INTO chunks(id,document_id,location,body,heading,start,end,body_seg) "
+                      "VALUES(?,?,?,?,?,?,?,?)", row)
+    # Batch embedding (one API call), best-effort.
+    if embeddings_available() and chunk_rows:
+        try:
+            vecs = _embed([r[3] for r in chunk_rows])
+            with store.db() as c:
+                for (chunk_id, *_rest), vec in zip(chunk_rows, vecs):
+                    if vec:
+                        c.execute("INSERT INTO chunk_embeddings(chunk_id,dim,vector) VALUES(?,?,?)",
+                                  (chunk_id, len(vec), vector.pack(vec)))
+        except Exception:
+            pass  # degrade to BM25-only indexing
     return doc_id
 
 
-def search(query, limit=5, clearance="public"):
-    terms = re.findall(r"[\w\u4e00-\u9fff]+", query.lower())
+# ---------------------------------------------------------------- retrieval
+def _bm25(query: str, allowed: list[str], marks: str, limit: int) -> list[dict]:
+    terms = segment(query)[:12]
     if not terms:
         return []
+    expression = " OR ".join(f'"{term}"' for term in terms)
+    return [dict(r) for r in store.rows(
+        f"""SELECT c.id,d.id AS document_id,d.name AS document,c.location,c.body,
+                   c.heading,c.start,c.end,bm25(chunk_search_zh) AS rank
+            FROM chunk_search_zh JOIN chunks c ON c.rowid=chunk_search_zh.rowid
+            JOIN documents d ON d.id=c.document_id
+            WHERE chunk_search_zh MATCH ? AND d.access_level IN ({marks})
+            ORDER BY rank LIMIT ?""", (expression, *allowed, limit))]
+
+
+def _vector(query: str, allowed: list[str], marks: str, limit: int) -> list[dict]:
+    rows = store.rows(
+        f"""SELECT e.chunk_id,e.dim,e.vector,d.id AS document_id,d.name AS document,
+                   c.location,c.body,c.heading,c.start,c.end
+            FROM chunk_embeddings e JOIN chunks c ON c.id=e.chunk_id
+            JOIN documents d ON d.id=c.document_id
+            WHERE d.access_level IN ({marks})""", tuple(allowed))
+    if not rows:
+        return []
+    # Handle a single (dominant) dim; a model switch can leave mixed dims.
+    dim = max({r["dim"] for r in rows}, key=lambda d: sum(1 for r in rows if r["dim"] == d))
+    same = [r for r in rows if r["dim"] == dim]
+    matrix = np.vstack([vector.unpack(r["vector"]) for r in same])
+    try:
+        qvec = _embed([query])[0]
+    except Exception:
+        return []
+    top = vector.cosine_topk(qvec, matrix, [r["chunk_id"] for r in same], limit)
+    by_id = {r["chunk_id"]: r for r in same}
+    hits = []
+    for chunk_id, score in top:
+        r = by_id[chunk_id]
+        hits.append({"id": chunk_id, "document_id": r["document_id"], "document": r["document"],
+                     "location": r["location"], "body": r["body"], "heading": r["heading"],
+                     "start": r["start"], "end": r["end"], "rank": score})
+    return hits
+
+
+def _rrf(bm25_hits: list[dict], vector_hits: list[dict], k: int = 60) -> list[dict]:
+    scores: dict[str, float] = {}
+    for rank, hit in enumerate(bm25_hits):
+        scores[hit["id"]] = scores.get(hit["id"], 0.0) + 1.0 / (k + rank + 1)
+    for rank, hit in enumerate(vector_hits):
+        scores[hit["id"]] = scores.get(hit["id"], 0.0) + 1.0 / (k + rank + 1)
+    meta = {h["id"]: h for h in bm25_hits + vector_hits}
+    ordered = sorted(scores, key=lambda cid: -scores[cid])
+    return [{**meta[cid], "rank": scores[cid]} for cid in ordered]
+
+
+def _adjacent(hits: list[dict], limit: int) -> list[dict]:
+    """Expand each hit with its immediately adjacent chunks (same document)."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for hit in hits:
+        for cand in [hit, *_neighbors(hit["document_id"], hit["start"])]:
+            if cand["id"] not in seen:
+                seen.add(cand["id"])
+                out.append(cand)
+        if len(out) >= limit:
+            break
+    return out[:limit]
+
+
+def _neighbors(document_id: str, start: int) -> list[dict]:
+    rows = store.rows(
+        """SELECT c.id,d.id AS document_id,d.name AS document,c.location,c.body,
+                  c.heading,c.start,c.end
+           FROM chunks c JOIN documents d ON d.id=c.document_id
+           WHERE c.document_id=? AND c.start != ?
+           ORDER BY abs(c.start - ?) LIMIT 2""", (document_id, start, start))
+    return [dict(r) for r in rows]
+
+
+def search(query, limit=5, clearance="public"):
     allowed = allowed_levels(clearance)
     marks = ",".join("?" for _ in allowed)
-    expression = " OR ".join(f'"{term}"' for term in terms[:12])
-    found = store.rows(f"""SELECT c.id,d.id AS document_id,d.name AS document,
-      c.location,c.body,bm25(chunk_search) AS rank
-      FROM chunk_search JOIN chunks c ON c.rowid=chunk_search.rowid
-      JOIN documents d ON d.id=c.document_id
-      WHERE chunk_search MATCH ? AND d.access_level IN ({marks})
-      ORDER BY rank LIMIT ?""", (expression, *allowed, limit))
-    if found:
-        return found
-    # SQLite's default tokenizer treats a Chinese sentence as one token. Fall back
-    # to overlapping characters so Chinese source text remains searchable locally.
-    chinese = re.findall(r"[\u4e00-\u9fff]", query)
-    words = [x for x in terms if re.search(r"[a-z0-9]", x)]
-    needles = list(dict.fromkeys(words + chinese))[:20]
-    if not needles:
-        return []
-    candidates = store.rows(f"""SELECT c.id,d.id AS document_id,d.name AS document,
-        c.location,c.body FROM chunks c JOIN documents d ON d.id=c.document_id
-        WHERE d.access_level IN ({marks})""", tuple(allowed))
-    scored = []
-    for item in candidates:
-        lower = item["body"].lower()
-        score = sum(lower.count(x) for x in needles)
-        if score:
-            item["rank"] = -score
-            scored.append(item)
-    return sorted(scored, key=lambda x: x["rank"])[:limit]
+    recall = max(limit * 4, 20)
+    bm25_hits = _bm25(query, allowed, marks, recall)
+    vector_hits = _vector(query, allowed, marks, recall) if embeddings_available() else []
+    fused = _rrf(bm25_hits, vector_hits)
+    # Rerank the fused shortlist with the API cross-encoder (best-effort).
+    if fused and embeddings_available():
+        try:
+            docs = [h["body"] for h in fused]
+            results = _rerank(query, docs, top_n=max(limit * 2, 10))
+            rerank_scores = {r.get("index"): r.get("relevance_score", 0.0)
+                             for r in results if r.get("index") is not None}
+            if rerank_scores:
+                for i, h in enumerate(fused):
+                    if i in rerank_scores:
+                        h["rank"] = rerank_scores[i]
+                fused = sorted(fused, key=lambda h: -h["rank"])
+        except Exception:
+            pass
+    return _adjacent(fused, limit)

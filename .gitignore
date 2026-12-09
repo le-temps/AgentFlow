@@ -39,6 +39,7 @@ pytest-of-*/
 agentflow-staged-*/
 tmp*/
 .ppt-work/
+jieba.cache
 
 # Desktop runtime artifacts
 desktop/data/
