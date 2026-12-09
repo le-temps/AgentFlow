@@ -10,7 +10,7 @@ Credentials come from FEISHU_APP_ID / FEISHU_APP_SECRET; the connection logic is
 a minimal, self-contained port of Hermes' Feishu adapter (SDK usage only, no
 runtime dependency on Hermes).
 
-Run the bot with:  python -m agentflow.feishu
+Run the bot with:  python -m agentflow.adapters.feishu
 """
 
 import json

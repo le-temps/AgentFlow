@@ -106,6 +106,8 @@ agentflow/
 4. `persistence` 是 leaf，不 import 任何 agentflow 模块。
 5. 禁止 `shared/common/utils` 兜底目录；复用概念用目的命名（如 `monetary-values`）。
 
+**新增文件归属速查**：新的 agent 循环/工具/模型网关 → `runtime/`；规划/角色提示词 → `workflow/`；文档检索 → `retrieval/`；目标/记忆/跨智能体活动 → `memory/`；外部智能体/后台作业 → `delegation/`；定时 → `scheduling/`；共享任务板 → `collaboration/`；表结构与数据访问 → `persistence/`；DSH/飞书/MCP/HTTP 接入 → `adapters/`；沙箱/文件/Shell/工作区/时间 → `infra/`。新文件只 import `persistence`+`infra`+同子包，禁 import `adapters`（除非本文件就是 `adapters` 或根组合根）。
+
 ## 5. 分阶段迁移（拒绝大爆炸）
 
 | 阶段 | 动作 | 收益 | 状态 |
