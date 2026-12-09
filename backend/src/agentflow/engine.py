@@ -10,7 +10,7 @@ from agentflow import tools
 
 from agentflow.delegation import worker_jobs
 
-from agentflow.infra import context, workspace
+from agentflow.infra import cancellation, context, workspace
 
 from agentflow.memory import goal
 
@@ -26,6 +26,20 @@ from agentflow.runtime.gateway import model
 _running = set()
 _lock = threading.Lock()
 _dsh_worker_wakeup = None
+_cancel_tokens: dict[str, "cancellation.CancellationToken"] = {}
+
+
+def cancel(task_id: str, reason: str = "Turn cancelled") -> None:
+    """Stop a running turn at the next model/tool boundary (DSH session.cancel).
+
+    Cancels the task's token (aborting the in-flight streamed model call) and
+    marks the task cancelled so the loop settles it as paused.
+    """
+    with _lock:
+        token = _cancel_tokens.get(task_id)
+        if token is not None:
+            token.cancel(reason)
+    store.run("UPDATE tasks SET cancel_requested=1 WHERE id=?", (task_id,))
 
 
 def emit(task_id, kind, **payload):
@@ -52,7 +66,36 @@ def citation_refs(text):
             re.findall(r"\[([^,\]\n]+),\s*([^\]\n]+)\]", text)}
 
 
-def invoke(task_id, role, input_text, on_delta=None, search=knowledge.search):
+_LOCATION_CHAR = re.compile(r"char\s*(\d+)", re.IGNORECASE)
+
+
+def _location_matches(cited: str, valid: str) -> bool:
+    """Match a model-cited location against a retrieval location.
+
+    Retrieval stores locations as "<segment>, char <N>" (e.g. "text, char 1",
+    "page 3, char 401"). Models often drop the "<segment>, " prefix and cite
+    just "char <N>". Match on the character offset; require the segment label
+    to match only when the citation actually provides one, so "char 1" is
+    accepted for "text, char 1" while a wrong filename, wrong offset, or a
+    mismatched label is still rejected.
+    """
+
+    def key(location):
+        loc = (location or "").strip().lower()
+        match = _LOCATION_CHAR.search(loc)
+        if not match:
+            return (loc, None)
+        label = loc[:match.start()].strip(" ,").strip()
+        return (label, int(match.group(1)))
+
+    cited_label, cited_char = key(cited)
+    valid_label, valid_char = key(valid)
+    return (cited_char is not None
+            and valid_char == cited_char
+            and (not cited_label or cited_label == valid_label))
+
+
+def invoke(task_id, role, input_text, on_delta=None, search=knowledge.search, cancel_token=None):
     started = time.perf_counter()
     task_model = store.one("SELECT * FROM tasks WHERE id=?", (task_id,))
     model_name = (task_model or {}).get("model_name") or os.getenv("AGENTFLOW_MODEL_NAME", "gpt-4o-mini")
@@ -61,7 +104,8 @@ def invoke(task_id, role, input_text, on_delta=None, search=knowledge.search):
     emit(task_id, "agent_call", agent=role, input=input_text, model=model_name)
     try:
         response = agents.invoke(agents.AgentRequest(role=role, input=input_text),
-                                 lambda prompt, **kwargs: model(prompt, model_name=model_name, **kwargs),
+                                 lambda prompt, **kwargs: model(prompt, model_name=model_name,
+                                                                cancel_token=cancel_token, **kwargs),
                                  search, on_delta)
     except Exception as exc:
         emit(task_id, "agent_error", agent=role, error=str(exc),
@@ -180,10 +224,13 @@ def _compact_for_turn(task_id, item):
 def _work(task_id):
     try:
         store.run("UPDATE tasks SET status='running' WHERE id=?", (task_id,))
+        token = cancellation.CancellationToken()
+        with _lock:
+            _cancel_tokens[task_id] = token
         item = store.task(task_id)
         emit(task_id, "turn_started", message_count=len(item["messages"]))
         decision = harness.decide(item.get("mode") or "task", _context_messages(item),
-                                  lambda prompt: invoke(task_id, "router", prompt).output)
+                                  lambda prompt: invoke(task_id, "router", prompt, cancel_token=token).output)
         store.run("UPDATE tasks SET route=? WHERE id=?", (decision.route, task_id))
         emit(task_id, "route_selected", route=decision.route, reason=decision.reason)
         if decision.route == "agent":
@@ -200,7 +247,8 @@ def _work(task_id):
             history = "\n".join(f'{m["role"]}: {m["body"]}' for m in _context_messages(item))
             try:
                 raw = invoke(task_id, "planner", "Return ONLY a JSON array of 2-4 actionable steps for this goal. "
-                             f"Include research and a final deliverable. Conversation:\n{history}").output
+                             f"Include research and a final deliverable. Conversation:\n{history}",
+                             cancel_token=token).output
                 plan = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
                 if not isinstance(plan, list) or not all(isinstance(x, str) for x in plan):
                     raise ValueError("Planner returned an invalid plan")
@@ -241,9 +289,19 @@ def _work(task_id):
         history = "\n".join(f'{m["role"]}: {m["body"]}' for m in _context_messages(item))
         emit(task_id, "agent_started", agent="writer", input=item["goal"])
         try:
-            draft = invoke(task_id, "writer", "Complete the goal. Cite supplied documents as [filename, location]. "
-                           "Do not invent citations; state uncertainty if evidence is missing.\n"
-                           f'Conversation:\n{history}\nGoal: {item["goal"]}\nPlan: {plan}\nEvidence:\n{context}',
+            if unique:
+                writer_prompt = ("Complete the goal. Cite supplied documents as [filename, location]. "
+                                 "Do not invent citations; state uncertainty if evidence is missing.\n"
+                                 f'Conversation:\n{history}\nGoal: {item["goal"]}\nPlan: {plan}\nEvidence:\n{context}')
+            else:
+                # No evidence found: ask the writer to reply naturally while
+                # honestly reporting the miss, instead of fabricating an answer
+                # from its own knowledge and streaming it before a late swap.
+                writer_prompt = ("知识库中没有检索到与该目标相关的任何证据。请在用户的语言中如实回复："
+                                 "知识库中没有找到相关资料，因此无法基于上传的文档回答。"
+                                 "不要依据你自己的常识编造答案，也不要编造任何引用或出处。\n"
+                                 f'Conversation:\n{history}\nGoal: {item["goal"]}')
+            draft = invoke(task_id, "writer", writer_prompt, cancel_token=token,
                            on_delta=lambda text: emit(task_id, "draft_delta", text=text)).output
         except Exception as exc:
             emit(task_id, "degraded", agent="writer", reason=str(exc), route="source_excerpts")
@@ -255,7 +313,8 @@ def _work(task_id):
                          '"approved" (boolean), "reason" (string), "revision" (string), '
                          '"follow_up_query" (string, empty unless more evidence is needed). '
                          "Revise unsupported claims or state uncertainty.\n"
-                         f'Goal: {item["goal"]}\nEvidence:\n{context}\nDraft:\n{draft}').output
+                         f'Goal: {item["goal"]}\nEvidence:\n{context}\nDraft:\n{draft}',
+                         cancel_token=token).output
             verdict = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
             if not isinstance(verdict, dict) or not isinstance(verdict.get("approved"), bool):
                 raise ValueError("Reviewer returned an invalid verdict")
@@ -284,14 +343,16 @@ def _work(task_id):
                 extra = "\n".join(f'[{h["document"]}, {h["location"]}] {h["body"]}' for h in more)
                 try:
                     draft = invoke(task_id, "writer", "Revise the answer using this additional evidence. Cite sources as "
-                                   f"[filename, location]. Goal: {item['goal']}\nDraft:\n{draft}\nNew evidence:\n{extra}").output
+                                   f"[filename, location]. Goal: {item['goal']}\nDraft:\n{draft}\nNew evidence:\n{extra}",
+                                   cancel_token=token).output
                     emit(task_id, "agent_completed", agent="writer", output=draft, revision=True)
                     emit(task_id, "agent_started", agent="reviewer", input=draft, revision=True)
                     checked = invoke(task_id, "reviewer", "Review this revised draft against the goal and all evidence. "
                                      'Return ONLY JSON with keys "approved" (boolean), "reason" (string), '
                                      '"revision" (string), "follow_up_query" (empty string). '
                                      "Reject unsupported claims.\n"
-                                     f'Goal: {item["goal"]}\nEvidence:\n{context}\n{extra}\nDraft:\n{draft}').output
+                                     f'Goal: {item["goal"]}\nEvidence:\n{context}\n{extra}\nDraft:\n{draft}',
+                                     cancel_token=token).output
                     final_verdict = json.loads(checked.strip().removeprefix("```json").removesuffix("```").strip())
                     if not isinstance(final_verdict, dict) or not isinstance(final_verdict.get("approved"), bool):
                         raise ValueError("Reviewer returned an invalid revised verdict")
@@ -308,8 +369,13 @@ def _work(task_id):
                   str(verdict.get("revision") or "").strip() or source_excerpts(unique))
         valid_refs = {(h["document"], h["location"]) for h in unique + more}
         cited_refs = citation_refs(result)
-        if (cited_refs - valid_refs) or (valid_refs and not cited_refs):
-            emit(task_id, "citation_rejected", invalid=sorted(cited_refs - valid_refs),
+        invalid_refs = sorted(
+            (name, location) for name, location in cited_refs
+            if not any(vname == name and _location_matches(location, vlocation)
+                       for vname, vlocation in valid_refs)
+        )
+        if invalid_refs or (valid_refs and not cited_refs):
+            emit(task_id, "citation_rejected", invalid=invalid_refs,
                  missing=bool(valid_refs and not cited_refs))
             result = source_excerpts(unique + more)
         if store.one("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,))["cancel_requested"]:
@@ -327,6 +393,9 @@ def _work(task_id):
         store.run("UPDATE tasks SET status='failed' WHERE id=?", (task_id,))
         emit(task_id, "failed", error=str(exc))
     finally:
+        with _lock:
+            if _cancel_tokens.get(task_id) is token:
+                _cancel_tokens.pop(task_id, None)
         queued = None
         with _lock:
             _running.discard(task_id)
@@ -371,9 +440,9 @@ def _agent_turn(task_id, item):
              "inspect the external state before retrying")
         return
     registry = _personal_tools(task_id, item.get("access_level") or "public", pre_approved)
-    def cancelled():
-        row = store.one("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,))
-        return bool(row and row["cancel_requested"])
+    token = cancellation.CancellationToken()
+    with _lock:
+        _cancel_tokens[task_id] = token
     summary_through = max(0, min(int(item.get("conversation_summary_through") or 0), len(item["messages"])))
     compacted_count = 0
     def mark_compacted(count):
@@ -394,7 +463,7 @@ def _agent_turn(task_id, item):
             lambda kind, **payload: emit(task_id, kind, **payload),
             gateway=python_harness.OpenAIModelGateway(item.get("model_name")),
             context=context_text,
-            is_cancelled=cancelled,
+            cancel_token=token,
             summary=item.get("conversation_summary") or "",
             core_memory=core_memory, on_compacted=mark_compacted,
             checkpoint=checkpoint, resume_from=resume_from,
@@ -417,6 +486,10 @@ def _agent_turn(task_id, item):
     except Exception as exc:
         emit(task_id, "agent_error", agent="personal_agent", error=str(exc))
         raise
+    finally:
+        with _lock:
+            if _cancel_tokens.get(task_id) is token:
+                _cancel_tokens.pop(task_id, None)
     if store.one("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,))["cancel_requested"]:
         store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
         emit(task_id, "paused")
@@ -443,14 +516,21 @@ def _chat_turn(task_id, item):
         return
     prompt = harness.conversation_prompt(_context_messages(item))
     emit(task_id, "agent_started", agent="assistant", input=item["goal"])
+    token = cancellation.CancellationToken()
+    with _lock:
+        _cancel_tokens[task_id] = token
     try:
-        result = invoke(task_id, "assistant", prompt,
+        result = invoke(task_id, "assistant", prompt, cancel_token=token,
                         on_delta=lambda text: emit(task_id, "draft_delta", text=text)).output.strip()
         if not result:
             raise ValueError("Model returned an empty reply")
     except Exception as exc:
         emit(task_id, "degraded", agent="assistant", reason=str(exc), route="error_message")
         result = "暂时无法连接对话模型。请检查模型配置后重试。"
+    finally:
+        with _lock:
+            if _cancel_tokens.get(task_id) is token:
+                _cancel_tokens.pop(task_id, None)
     if store.one("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,))["cancel_requested"]:
         store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
         emit(task_id, "paused")

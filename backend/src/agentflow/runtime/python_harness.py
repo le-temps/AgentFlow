@@ -16,6 +16,8 @@ from typing import Callable
 
 from agentflow.infra import time_context
 
+from agentflow.infra import cancellation
+
 from agentflow.runtime import compaction, llm_error, system_prompt, token_meter
 
 
@@ -93,8 +95,7 @@ def validate_output(schema: dict, value: object) -> list[str]:
     return violations
 
 
-class TurnCancelled(Exception):
-    """A user stopped the current turn at a model or tool boundary."""
+TurnCancelled = cancellation.TurnCancelled  # re-export for the loop and DSH bridge
 
 
 class ApprovalPending(Exception):
@@ -214,7 +215,7 @@ class OpenAIModelGateway:
         self.request_timeout = request_timeout
 
     def complete(self, history: list[dict], tools: list[dict], on_delta=None,
-                 max_tokens: int | None = None) -> ModelReply:
+                 max_tokens: int | None = None, cancel_token=None) -> ModelReply:
         key = os.getenv("AGENTFLOW_MODEL_API_KEY")
         if not key:
             raise RuntimeError("Set AGENTFLOW_MODEL_API_KEY to run the personal agent")
@@ -248,7 +249,7 @@ class OpenAIModelGateway:
             raise llm_error.LlmError(f"模型请求网络错误：{exc.reason}", llm_error.TRANSPORT, exc) from exc
         with response:
             if on_delta is not None:
-                return self._complete_stream(style, response, on_delta)
+                return self._complete_stream(style, response, on_delta, cancel_token)
             data = json.load(response)
         if style == "responses":
             if data.get("status") not in (None, "completed"):
@@ -267,7 +268,7 @@ class OpenAIModelGateway:
         return ModelReply(message.get("content") or "", calls)
 
     @staticmethod
-    def _complete_stream(style: str, response, on_delta) -> ModelReply:
+    def _complete_stream(style: str, response, on_delta, cancel_token=None) -> ModelReply:
         """Parse a streamed completion, emitting text deltas and reconstructing tool calls."""
         text_parts: list[str] = []
         if style == "chat_completions":
@@ -275,6 +276,8 @@ class OpenAIModelGateway:
             for line in response:
                 if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
                     continue
+                if cancel_token is not None:
+                    cancel_token.check()
                 event = json.loads(line[6:])
                 delta = (event.get("choices") or [{}])[0].get("delta") or {}
                 if delta.get("content"):
@@ -298,6 +301,8 @@ class OpenAIModelGateway:
         for line in response:
             if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
                 continue
+            if cancel_token is not None:
+                cancel_token.check()
             event = json.loads(line[6:])
             event_type = event.get("type")
             if event_type == "response.output_text.delta":
@@ -457,6 +462,7 @@ def derive_history(messages: list[dict], context: str = "", summary: str = "",
 def run_turn(messages: list[dict], registry: ToolRegistry, emit: Callable,
              gateway=None, max_steps: int = 8, context: str = "",
              is_cancelled: Callable[[], bool] | None = None,
+             cancel_token=None,
              summary: str = "", core_memory: str = "",
              checkpoint: Callable[[int, list], None] | None = None,
              resume_from: tuple[int, list] | None = None,
@@ -493,6 +499,8 @@ def run_turn(messages: list[dict], registry: ToolRegistry, emit: Callable,
     for index in range(start_step, max_steps):
         if time.monotonic() - started_at >= max_seconds:
             raise RuntimeError(f"Personal agent exceeded {max_seconds} seconds")
+        if cancel_token is not None:
+            cancel_token.check()
         if is_cancelled and is_cancelled():
             raise TurnCancelled("Turn cancelled")
         emit("harness_step_started", step=index)
@@ -512,14 +520,18 @@ def run_turn(messages: list[dict], registry: ToolRegistry, emit: Callable,
             emit("harness_request", step=index, messages=history, tools=schemas)
             for attempt in range(3):
                 try:
-                    reply = gateway.complete(history, schemas,
-                                             on_delta=lambda text: emit("harness_text_delta", step=index, text=text))
+                    complete_kwargs = {"on_delta": lambda text: emit("harness_text_delta", step=index, text=text)}
+                    if cancel_token is not None:
+                        complete_kwargs["cancel_token"] = cancel_token
+                    reply = gateway.complete(history, schemas, **complete_kwargs)
                     break
                 except llm_error.LlmError as exc:
                     if exc.code not in llm_error.RETRYABLE_CODES or attempt == 2:
                         raise
                     emit("harness_retry", step=index, attempt=attempt, code=exc.code)
                     time.sleep(1.0 * (attempt + 1))
+        if cancel_token is not None:
+            cancel_token.check()
         if is_cancelled and is_cancelled():
             raise TurnCancelled("Turn cancelled")
         if not resuming_tools:
@@ -605,6 +617,7 @@ def run_turn(messages: list[dict], registry: ToolRegistry, emit: Callable,
 def run_turn_recovering(messages: list[dict], registry: ToolRegistry, emit: Callable,
                         gateway=None, max_steps: int = 8, context: str = "",
                         is_cancelled: Callable[[], bool] | None = None,
+                        cancel_token=None,
                         summary: str = "", core_memory: str = "",
                         on_compacted: Callable[[int], None] | None = None,
                         checkpoint: Callable[[int, list], None] | None = None,
@@ -638,8 +651,8 @@ def run_turn_recovering(messages: list[dict], registry: ToolRegistry, emit: Call
         emit(kind, **payload)
     try:
         answer = run_turn(recent, registry, observed_emit, gateway=gateway, max_steps=max_steps,
-                          context=context, is_cancelled=is_cancelled, summary=summary,
-                          core_memory=core_memory, checkpoint=checkpoint,
+                          context=context, is_cancelled=is_cancelled, cancel_token=cancel_token,
+                          summary=summary, core_memory=core_memory, checkpoint=checkpoint,
                           resume_from=resume_from, retain_tokens=budget.retain_tokens)
         if on_compacted:
             on_compacted(len(messages) - len(recent))
@@ -654,8 +667,8 @@ def run_turn_recovering(messages: list[dict], registry: ToolRegistry, emit: Call
         emit("compaction_overflow", message_count=len(messages))
         summary, recent = compaction.recover_from_overflow(gateway, messages, summary, config)
         answer = run_turn(recent, registry, emit, gateway=gateway, max_steps=max_steps,
-                          context=context, is_cancelled=is_cancelled, summary=summary,
-                          core_memory=core_memory, checkpoint=checkpoint,
+                          context=context, is_cancelled=is_cancelled, cancel_token=cancel_token,
+                          summary=summary, core_memory=core_memory, checkpoint=checkpoint,
                           retain_tokens=budget.retain_tokens)
         if on_compacted:
             on_compacted(len(messages) - len(recent))

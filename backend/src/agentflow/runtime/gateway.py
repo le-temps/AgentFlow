@@ -23,7 +23,7 @@ def _load_local_env():
 _load_local_env()
 
 
-def model(prompt, on_delta=None, model_name=None, timeout_seconds=None):
+def model(prompt, on_delta=None, model_name=None, timeout_seconds=None, cancel_token=None):
     key = os.getenv("AGENTFLOW_MODEL_API_KEY")
     if not key:
         raise RuntimeError("Set AGENTFLOW_MODEL_API_KEY to run agent tasks")
@@ -48,6 +48,8 @@ def model(prompt, on_delta=None, model_name=None, timeout_seconds=None):
             for line in response:
                 if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
                     continue
+                if cancel_token is not None:
+                    cancel_token.check()
                 event = json.loads(line[6:])
                 if style == "responses":
                     if event.get("type") in {"error", "response.failed", "response.incomplete"}:

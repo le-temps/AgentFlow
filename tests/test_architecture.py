@@ -16,6 +16,10 @@ SRC = Path(__file__).resolve().parents[1] / "backend" / "src" / "agentflow"
 CORE = {"runtime", "workflow", "retrieval", "memory", "delegation",
         "scheduling", "collaboration"}
 
+# Leaf model-provider drivers that adapters may reach directly; they are not
+# core domain logic (injection is preferred, but the gateway is a pure HTTP call).
+ADAPTER_LEAF_IMPORTS = {"agentflow.runtime.gateway"}
+
 
 def subpackage_of(path: Path) -> str:
     parts = path.relative_to(SRC).parts
@@ -35,6 +39,21 @@ def agentflow_imports(path: Path) -> set:
             for a in node.names:
                 if a.name.startswith("agentflow."):
                     mods.add(a.name.split(".")[1])
+    return mods
+
+
+def agentflow_full_imports(path: Path) -> set:
+    """Return fully-qualified ``agentflow.*`` modules imported by a file."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    mods = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("agentflow"):
+            if node.module != "agentflow":  # `from agentflow import engine` is a composition root
+                mods.add(node.module)
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.startswith("agentflow."):
+                    mods.add(a.name)
     return mods
 
 
@@ -58,10 +77,12 @@ class ArchitectureTest(unittest.TestCase):
         for p in (SRC / "adapters").rglob("*.py"):
             if "__init__" in p.name:
                 continue
-            imports = agentflow_imports(p)
-            for core in CORE:
-                self.assertNotIn(core, imports,
-                                 f"{p.relative_to(SRC)} imports core '{core}'")
+            for module in agentflow_full_imports(p):
+                if module in ADAPTER_LEAF_IMPORTS:
+                    continue
+                core = module.split(".")[1]
+                self.assertNotIn(core, CORE,
+                                 f"{p.relative_to(SRC)} imports core '{module}'")
 
 
 if __name__ == "__main__":

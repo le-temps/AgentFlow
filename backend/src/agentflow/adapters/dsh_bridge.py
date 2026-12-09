@@ -112,7 +112,7 @@ def make_run_prompt(host, runtime, provider: str = "agentflow", model: str = "ag
             answer, summary = runtime.run_turn_recovering(
                 item["messages"], registry, emit,
                 context=context.build_context(),
-                is_cancelled=lambda: host.is_cancelled(session_id),
+                cancel_token=host.token_of(session_id),
                 summary=item.get("conversation_summary") or "",
                 core_memory=core_memory, checkpoint=checkpoint)
             if summary != (item.get("conversation_summary") or ""):

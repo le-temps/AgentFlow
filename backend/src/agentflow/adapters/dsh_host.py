@@ -19,6 +19,8 @@ from typing import Any
 
 from agentflow.infra import workspace
 
+from agentflow.infra.cancellation import CancellationToken
+
 from agentflow.persistence import store
 
 
@@ -38,6 +40,7 @@ class Session:
     seq: int = 0
     running: bool = False
     cancelled: bool = False
+    cancel_token: CancellationToken = field(default_factory=CancellationToken)
 
     def emit(self, event_type: str, data: dict) -> dict:
         """Append one durable session event and return it (mirrors SessionEvent)."""
@@ -171,10 +174,11 @@ class DshHost:
         return {"events": [{"event": event} for event in session.events], "hasMore": False}
 
     def rpc_session_cancel(self, payload: dict) -> dict:
-        """Stop the running turn at the next model/tool boundary."""
+        """Stop the running turn: abort the in-flight streamed model call (DSH cancel)."""
         session = self._session(payload["sessionId"])
         with self._lock:
             session.cancelled = True
+            session.cancel_token.cancel("Turn cancelled")
         return {"accepted": True}
 
     def is_cancelled(self, session_id: str) -> bool:
@@ -187,6 +191,12 @@ class DshHost:
             session = self.sessions.get(session_id)
             if session is not None:
                 session.cancelled = False
+                session.cancel_token = CancellationToken()
+
+    def token_of(self, session_id: str) -> CancellationToken | None:
+        with self._lock:
+            session = self.sessions.get(session_id)
+            return session.cancel_token if session is not None else None
 
     # ---- minimal stubs for the other DSH domains the frontend calls at boot ----
 
