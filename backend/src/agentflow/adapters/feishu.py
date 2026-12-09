@@ -20,6 +20,8 @@ import threading
 import time
 from pathlib import Path
 
+from agentflow.adapters.feishu_emojis import EMOJI_DESCRIPTIONS, reaction_choices
+
 _MARKDOWN_TABLE_RE = re.compile(r"^\|.*\|\n\|[-|: ]+\|", re.MULTILINE)
 _MARKDOWN_HINT_RE = re.compile(r"(\*\*|__|`|^#{1,6} |^\s*[-*+] |\[.+?\]\(.+?\)|^> )", re.MULTILINE)
 
@@ -108,6 +110,51 @@ def send_text(chat_id: str, text: str, reply_to: str | None = None) -> str:
     if not response.success():
         raise RuntimeError(f"Feishu send failed: [{response.code}] {response.msg}")
     return response.data.message_id
+
+
+def add_reaction(message_id: str, emoji_type: str) -> None:
+    """React to an inbound message using a registered Feishu emoji type."""
+    from lark_oapi.api.im.v1 import (
+        CreateMessageReactionRequest, CreateMessageReactionRequestBody, Emoji,
+    )
+
+    if emoji_type not in EMOJI_DESCRIPTIONS:
+        raise ValueError(f"Unsupported Feishu reaction: {emoji_type}")
+    body = (CreateMessageReactionRequestBody.builder()
+            .reaction_type(Emoji.builder().emoji_type(emoji_type).build())
+            .build())
+    request = (CreateMessageReactionRequest.builder()
+               .message_id(message_id)
+               .request_body(body)
+               .build())
+    response = _client().im.v1.message_reaction.create(request)
+    if not response.success():
+        raise RuntimeError(f"Feishu reaction failed: [{response.code}] {response.msg}")
+
+
+def _choose_reaction(text: str) -> str:
+    """Let the model select one registered reaction; default to Get on uncertainty."""
+    from agentflow.runtime.gateway import model
+
+    prompt = (
+        "为下面这条飞书消息选一个恰当的表情回应。只输出一个目录中的 emoji_type，"
+        "不要解释。优先礼貌、克制；避免冒犯、亲昵或带有攻击性的表情；不确定时选 Get。\n"
+        f"可选表情（标识: 用途）：\n{reaction_choices()}\n"
+        f"消息：{json.dumps(text[:2000], ensure_ascii=False)}"
+    )
+    try:
+        choice = model(prompt, timeout_seconds=15).strip().strip('`"')
+        return choice if choice in EMOJI_DESCRIPTIONS else "Get"
+    except Exception as exc:  # noqa: BLE001
+        print(f"[feishu] reaction selection failed: {exc}", flush=True)
+        return "Get"
+
+
+def _acknowledge_message(message_id: str, text: str) -> None:
+    try:
+        add_reaction(message_id, _choose_reaction(text))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[feishu] reaction failed for {message_id}: {exc}", flush=True)
 
 
 def send_approval_card(chat_id: str, tool: str, approval_id: str, task_id: str,
@@ -324,6 +371,7 @@ def run_bot() -> None:
     chat_lock = threading.Lock()
 
     def on_message(chat_id: str, text: str, message_id: str) -> None:
+        threading.Thread(target=_acknowledge_message, args=(message_id, text), daemon=True).start()
         threading.Thread(
             target=_handle_message,
             args=(chat_id, text, message_id, chat_tasks, chat_lock, engine, store,
