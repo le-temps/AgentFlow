@@ -53,6 +53,7 @@ def init():
         CREATE TABLE IF NOT EXISTS chunk_embeddings (
           chunk_id TEXT PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
           dim INTEGER NOT NULL, vector BLOB NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
         CREATE TABLE IF NOT EXISTS tasks (
           id TEXT PRIMARY KEY, goal TEXT NOT NULL, status TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '[]',
           result TEXT NOT NULL DEFAULT '', cursor INTEGER NOT NULL DEFAULT 0,

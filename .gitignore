@@ -47,6 +47,8 @@ agentflow-staged-*/
 tmp*/
 .ppt-work/
 jieba.cache
+.hf-cache/
+evals/rag_data/
 
 # Desktop runtime artifacts
 desktop/data/
