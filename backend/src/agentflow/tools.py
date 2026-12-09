@@ -22,7 +22,7 @@ from agentflow.memory import agent_memory, goal
 
 from agentflow.persistence import store
 
-from agentflow.retrieval import document, knowledge, knowledge_agent
+from agentflow.retrieval import agentic, document, knowledge, knowledge_agent
 
 from agentflow.runtime import code_runner, python_harness
 
@@ -205,6 +205,13 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
         {"type": "object", "properties": {
             "query": {"type": "string"}, "limit": {"type": "integer"}},
             "required": ["query"], "additionalProperties": False}, search_documents))
+    registry.register(python_harness.Tool(
+        "search_documents_deep", "Deep search: rewrite the query, retrieve, judge evidence "
+        "sufficiency, and re-search for explicit gaps (bounded).",
+        {"type": "object", "properties": {
+            "query": {"type": "string"}, "limit": {"type": "integer"}},
+            "required": ["query"], "additionalProperties": False},
+        lambda args: agentic.search_deep(args["query"], args.get("limit", 5), clearance)))
     registry.register(python_harness.Tool(
         "list_documents", "List the documents uploaded to the knowledge base",
         {"type": "object", "properties": {}, "additionalProperties": False}, list_documents))
