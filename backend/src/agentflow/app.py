@@ -65,7 +65,7 @@ async def lifespan(_app):
 app = FastAPI(title="AgentFlow", version="0.1.0", lifespan=lifespan)
 
 dsh = dsh_host.DshHost(cwd=str(Path.cwd()))
-dsh._run_prompt = dsh_bridge.make_run_prompt(dsh)
+dsh._run_prompt = dsh_bridge.make_run_prompt(dsh, python_harness)
 dsh._run_worker = dsh._run_prompt
 dsh._build_tools = lambda session_id: engine._personal_tools(session_id, "public")
 engine._dsh_worker_wakeup = dsh.schedule_worker_result

@@ -13,8 +13,6 @@ from agentflow.infra import context
 
 from agentflow.persistence import store
 
-from agentflow.runtime import python_harness
-
 
 def _mid():
     return uuid.uuid4().hex
@@ -43,7 +41,7 @@ def _tool_result_message(call_id: str, result: object) -> dict:
             "source": {"kind": "tool"}}
 
 
-def make_run_prompt(host, provider: str = "agentflow", model: str = "agentflow"):
+def make_run_prompt(host, runtime, provider: str = "agentflow", model: str = "agentflow"):
     """Return run_prompt(session_id, text) that emits one full DSH turn.
 
     The agent loop runs in a worker thread; the caller's RPC response returns
@@ -105,13 +103,13 @@ def make_run_prompt(host, provider: str = "agentflow", model: str = "agentflow")
                     return outcome == "allowed-once"
                 registry.approve = approve
             item = store.task(session_id)
-            core_memory = python_harness.render_core_memory(store.core_memory_get(session_id))
+            core_memory = runtime.render_core_memory(store.core_memory_get(session_id))
             store.clear_turn_checkpoint(session_id)
             store.run("UPDATE tasks SET turn_step=0 WHERE id=?", (session_id,))
             def checkpoint(step, history):
                 store.save_turn_checkpoint(session_id, step, history)
                 store.run("UPDATE tasks SET turn_step=? WHERE id=?", (step, session_id))
-            answer, summary = python_harness.run_turn_recovering(
+            answer, summary = runtime.run_turn_recovering(
                 item["messages"], registry, emit,
                 context=context.build_context(),
                 is_cancelled=lambda: host.is_cancelled(session_id),
@@ -124,7 +122,7 @@ def make_run_prompt(host, provider: str = "agentflow", model: str = "agentflow")
             store.run("UPDATE tasks SET status='completed',result=? WHERE id=?",
                       (answer, session_id))
             store.clear_turn_checkpoint(session_id)
-        except python_harness.TurnCancelled:
+        except runtime.TurnCancelled:
             # The user stopped this turn at a model/tool boundary.
             host.emit_session(session_id, "turn/end",
                               {"turn": turn, "reason": {"kind": "cancelled"}})

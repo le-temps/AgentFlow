@@ -54,6 +54,15 @@ class ArchitectureTest(unittest.TestCase):
             self.assertEqual(agentflow_imports(p), set(),
                              f"{p.relative_to(SRC)} imports agentflow modules")
 
+    def test_adapters_do_not_import_core(self):
+        for p in (SRC / "adapters").rglob("*.py"):
+            if "__init__" in p.name:
+                continue
+            imports = agentflow_imports(p)
+            for core in CORE:
+                self.assertNotIn(core, imports,
+                                 f"{p.relative_to(SRC)} imports core '{core}'")
+
 
 if __name__ == "__main__":
     unittest.main()
