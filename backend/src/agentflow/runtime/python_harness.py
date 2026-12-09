@@ -16,7 +16,7 @@ from typing import Callable
 
 from agentflow.infra import time_context
 
-from agentflow.runtime import compaction, llm_error, system_prompt
+from agentflow.runtime import compaction, llm_error, system_prompt, token_meter
 
 
 @dataclass(frozen=True)
@@ -213,7 +213,8 @@ class OpenAIModelGateway:
         self.model_name = model_name
         self.request_timeout = request_timeout
 
-    def complete(self, history: list[dict], tools: list[dict], on_delta=None) -> ModelReply:
+    def complete(self, history: list[dict], tools: list[dict], on_delta=None,
+                 max_tokens: int | None = None) -> ModelReply:
         key = os.getenv("AGENTFLOW_MODEL_API_KEY")
         if not key:
             raise RuntimeError("Set AGENTFLOW_MODEL_API_KEY to run the personal agent")
@@ -223,10 +224,14 @@ class OpenAIModelGateway:
         if style == "responses":
             payload = {"model": name, "input": self._responses_input(history),
                        "tools": [{"type": "function", **tool} for tool in tools]}
+            if max_tokens:
+                payload["max_output_tokens"] = max_tokens
             path = "/responses"
         elif style == "chat_completions":
             payload = {"model": name, "messages": history,
                        "tools": [{"type": "function", "function": tool} for tool in tools]}
+            if max_tokens:
+                payload["max_tokens"] = max_tokens
             path = "/chat/completions"
         else:
             raise ValueError(f"Unsupported model API style: {style}")
@@ -390,8 +395,34 @@ def render_core_memory(blocks: dict) -> str:
     return "Core memory (always in context, user preferences and standing facts):\n" + lines
 
 
+def _recent_slice(messages, keep_recent: int, retain_tokens: int | None):
+    """Return ``(recent_suffix, omitted_count)`` for the model-visible window.
+
+    ``retain_tokens=None`` preserves the legacy message-count window; otherwise
+    the newest messages are kept until the token budget is reached (always
+    keeping at least the newest message).
+    """
+    if retain_tokens is None:
+        if len(messages) <= keep_recent:
+            return list(messages), 0
+        return list(messages[-keep_recent:]), len(messages) - keep_recent
+    retained = []
+    used = 0
+    for message in reversed(messages):
+        cost = token_meter.estimate_message_tokens(message)
+        if retained and used + cost > retain_tokens:
+            break
+        retained.append(message)
+        used += cost
+    retained.reverse()
+    if not retained and messages:
+        retained = [messages[-1]]
+    return retained, len(messages) - len(retained)
+
+
 def derive_history(messages: list[dict], context: str = "", summary: str = "",
-                   keep_recent: int = 20, core_memory: str = "") -> list[dict]:
+                   keep_recent: int = 20, core_memory: str = "",
+                   retain_tokens: int | None = None) -> list[dict]:
     """Reconstruct the model-visible message list from durable conversation state.
 
     Mirrors DSH's `deriveMessages()`: the durable messages plus the running summary
@@ -408,11 +439,12 @@ def derive_history(messages: list[dict], context: str = "", summary: str = "",
         # with a preamble plus <compacted-summary> tags, sits just after the
         # system prompt so the model builds on it without restating it.
         history.append({"role": "user", "content": compaction.frame_summary(summary)})
-    if len(messages) > keep_recent:
+    recent, omitted = _recent_slice(messages, keep_recent, retain_tokens)
+    if omitted:
         history.append({"role": "user", "content":
-                        f"[Conversation context: {len(messages) - keep_recent} older saved messages are omitted "
+                        f"[Conversation context: {omitted} older saved messages are omitted "
                         "from this request. Use search_messages and read_message_context if needed.]"})
-    for item in messages[-keep_recent:]:
+    for item in recent:
         if item["role"] in {"user", "assistant"}:
             history.append({"role": item["role"], "content": item["body"]})
         elif item["role"] == "worker":
@@ -428,7 +460,8 @@ def run_turn(messages: list[dict], registry: ToolRegistry, emit: Callable,
              summary: str = "", core_memory: str = "",
              checkpoint: Callable[[int, list], None] | None = None,
              resume_from: tuple[int, list] | None = None,
-             max_tool_calls: int = 32, max_seconds: int = 600) -> str:
+             max_tool_calls: int = 32, max_seconds: int = 600,
+             retain_tokens: int | None = None) -> str:
     """Run bounded model/tool steps, persisting every model-visible tool exchange.
 
     `summary` is a compacted running summary of older turns; it is injected into
@@ -449,7 +482,8 @@ def run_turn(messages: list[dict], registry: ToolRegistry, emit: Callable,
             start_step = resume_from[0] + 1
     else:
         start_step = 0
-        history = derive_history(messages, context, summary, core_memory=core_memory)
+        history = derive_history(messages, context, summary, core_memory=core_memory,
+                                 retain_tokens=retain_tokens)
     emit("harness_turn_started", message_count=len(history) - 1)
     started_at = time.monotonic()
     completed_calls = sum(message.get("role") == "tool" for message in history)
@@ -574,7 +608,8 @@ def run_turn_recovering(messages: list[dict], registry: ToolRegistry, emit: Call
                         summary: str = "", core_memory: str = "",
                         on_compacted: Callable[[int], None] | None = None,
                         checkpoint: Callable[[int, list], None] | None = None,
-                        resume_from: tuple[int, list] | None = None) -> tuple[str, str]:
+                        resume_from: tuple[int, list] | None = None,
+                        config: compaction.CompactionConfig | None = None) -> tuple[str, str]:
     """Compact, run one turn, and recover once from a context-window overflow.
 
     `messages` is the full conversation. Returns `(answer, new_summary)`; the
@@ -582,8 +617,16 @@ def run_turn_recovering(messages: list[dict], registry: ToolRegistry, emit: Call
     Mirrors DSH compaction-basic's pressure compaction plus overflow recovery.
     """
     gateway = gateway or OpenAIModelGateway()
+    config = config or compaction.CompactionConfig()
+    budget = compaction.resolve(config)
     if resume_from is None:
-        summary, recent = compaction.compact(gateway, messages, summary)
+        if compaction.should_compact(messages, config):
+            emit("compaction_started", message_count=len(messages),
+                 threshold_tokens=budget.threshold_tokens)
+        summary, recent = compaction.compact(gateway, messages, summary, config)
+        if len(recent) < len(messages):
+            emit("compaction_completed", summary_length=len(summary),
+                 retained_messages=len(recent))
     else:
         recent = messages
     tool_activity = False
@@ -597,7 +640,7 @@ def run_turn_recovering(messages: list[dict], registry: ToolRegistry, emit: Call
         answer = run_turn(recent, registry, observed_emit, gateway=gateway, max_steps=max_steps,
                           context=context, is_cancelled=is_cancelled, summary=summary,
                           core_memory=core_memory, checkpoint=checkpoint,
-                          resume_from=resume_from)
+                          resume_from=resume_from, retain_tokens=budget.retain_tokens)
         if on_compacted:
             on_compacted(len(messages) - len(recent))
         return answer, summary
@@ -608,10 +651,12 @@ def run_turn_recovering(messages: list[dict], registry: ToolRegistry, emit: Call
             # A resumed turn may contain confirmed external effects. Starting a
             # fresh turn after any tool activity could repeat an effect.
             raise
-        summary, recent = compaction.recover_from_overflow(gateway, messages, summary)
+        emit("compaction_overflow", message_count=len(messages))
+        summary, recent = compaction.recover_from_overflow(gateway, messages, summary, config)
         answer = run_turn(recent, registry, emit, gateway=gateway, max_steps=max_steps,
                           context=context, is_cancelled=is_cancelled, summary=summary,
-                          core_memory=core_memory, checkpoint=checkpoint)
+                          core_memory=core_memory, checkpoint=checkpoint,
+                          retain_tokens=budget.retain_tokens)
         if on_compacted:
             on_compacted(len(messages) - len(recent))
         return answer, summary

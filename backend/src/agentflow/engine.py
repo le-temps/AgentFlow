@@ -18,7 +18,7 @@ from agentflow.persistence import store
 
 from agentflow.retrieval import knowledge
 
-from agentflow.runtime import harness, python_harness
+from agentflow.runtime import compaction, harness, python_harness
 
 from agentflow.workflow import agents
 from agentflow.runtime.gateway import model
@@ -146,6 +146,37 @@ def _goal_context(task_id):
     return "Current long-term objective: " + current["objective"] if current and current["phase"] == "active" else ""
 
 
+def _compact_for_turn(task_id, item):
+    """Token-pressure compaction shared by chat/knowledge routes.
+
+    The agent route compacts inside the harness loop (``run_turn_recovering``);
+    chat and knowledge routes build their prompt from ``_context_messages``, so
+    they compact here instead of letting their prompt grow without bound.
+    """
+    messages = item["messages"]
+    through = max(0, min(int(item.get("conversation_summary_through") or 0), len(messages)))
+    summary = item.get("conversation_summary") or ""
+    pending = messages[through:]
+    config = compaction.CompactionConfig.from_env()
+    if not compaction.should_compact(pending, config):
+        return item
+    gateway = python_harness.OpenAIModelGateway(item.get("model_name"))
+    emit(task_id, "compaction_started", message_count=len(pending))
+    try:
+        new_summary, recent = compaction.compact(gateway, pending, summary, config)
+    except Exception as exc:
+        emit(task_id, "compaction_failed", error=str(exc))
+        return item
+    next_through = len(messages) - len(recent)
+    store.run("UPDATE tasks SET conversation_summary=?,conversation_summary_through=? WHERE id=?",
+              (new_summary, next_through, task_id))
+    emit(task_id, "compaction_completed", message_count=next_through,
+         summary_length=len(new_summary))
+    item["conversation_summary"] = new_summary
+    item["conversation_summary_through"] = next_through
+    return item
+
+
 def _work(task_id):
     try:
         store.run("UPDATE tasks SET status='running' WHERE id=?", (task_id,))
@@ -163,6 +194,7 @@ def _work(task_id):
             return
         emit(task_id, "worker_dispatched", worker="knowledge", route=decision.route)
         search = lambda q: knowledge.search(q, clearance=item.get("access_level") or "public")
+        item = _compact_for_turn(task_id, item)
         plan = item["plan"]
         if not plan:
             history = "\n".join(f'{m["role"]}: {m["body"]}' for m in _context_messages(item))
@@ -365,7 +397,8 @@ def _agent_turn(task_id, item):
             is_cancelled=cancelled,
             summary=item.get("conversation_summary") or "",
             core_memory=core_memory, on_compacted=mark_compacted,
-            checkpoint=checkpoint, resume_from=resume_from)
+            checkpoint=checkpoint, resume_from=resume_from,
+            config=compaction.CompactionConfig.from_env())
         next_through = summary_through + compacted_count
         if summary != (item.get("conversation_summary") or "") or next_through != summary_through:
             store.run("UPDATE tasks SET conversation_summary=?,conversation_summary_through=? WHERE id=?",
@@ -403,6 +436,7 @@ def _personal_tools(task_id, clearance, pre_approved=None):
 
 
 def _chat_turn(task_id, item):
+    item = _compact_for_turn(task_id, item)
     if store.one("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,))["cancel_requested"]:
         store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
         emit(task_id, "paused")

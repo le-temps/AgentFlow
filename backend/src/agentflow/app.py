@@ -459,11 +459,14 @@ def compact_task(task_id: str):
     messages = item["messages"]
     summary_through = max(0, min(int(item.get("conversation_summary_through") or 0), len(messages)))
     pending = messages[summary_through:]
-    if len(pending) <= 2:
-        return {"compacted": False, "summary": item["conversation_summary"]}
-    summary, recent = compaction.compact(
+    config = compaction.CompactionConfig.from_env()
+    # Manual /compact condenses immediately (even below the pressure threshold),
+    # keeping the newest two messages verbatim and folding the rest.
+    summary, recent = compaction.recover_from_overflow(
         python_harness.OpenAIModelGateway(item.get("model_name")), pending,
-        item["conversation_summary"], keep_recent=2)
+        item["conversation_summary"], config)
+    if len(recent) == len(pending):
+        return {"compacted": False, "summary": item["conversation_summary"]}
     next_through = len(messages) - len(recent)
     store.run("UPDATE tasks SET conversation_summary=?,conversation_summary_through=? WHERE id=?",
               (summary, next_through, task_id))
