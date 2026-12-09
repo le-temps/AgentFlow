@@ -72,7 +72,8 @@ def init():
           created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS messages (
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-          role TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+          role TEXT NOT NULL, body TEXT NOT NULL, origin TEXT NOT NULL DEFAULT '',
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS pending_messages (
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
           body TEXT NOT NULL, mode TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user',
@@ -153,6 +154,19 @@ def init():
           id TEXT PRIMARY KEY, name TEXT NOT NULL,
           path TEXT,
           created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS project_monitors (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+          conversation_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          title TEXT NOT NULL, interval_minutes INTEGER NOT NULL,
+          active INTEGER NOT NULL DEFAULT 1,
+          next_check_at TEXT NOT NULL, last_checked_at TEXT,
+          last_commit TEXT, last_event_id INTEGER NOT NULL DEFAULT 0,
+          last_message_id TEXT, last_error TEXT,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX IF NOT EXISTS idx_project_monitors_due
+          ON project_monitors(active,next_check_at);
         CREATE TABLE IF NOT EXISTS core_memory (
           task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
           block TEXT NOT NULL, content TEXT NOT NULL,
@@ -214,6 +228,9 @@ def init():
             c.execute("ALTER TABLE tasks ADD COLUMN turn_step INTEGER NOT NULL DEFAULT 0")
         if "workspace_id" not in columns:
             c.execute("ALTER TABLE tasks ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'agentflow'")
+        message_columns = {row["name"] for row in c.execute("PRAGMA table_info(messages)")}
+        if "origin" not in message_columns:
+            c.execute("ALTER TABLE messages ADD COLUMN origin TEXT NOT NULL DEFAULT ''")
         pending_columns = {row["name"] for row in c.execute("PRAGMA table_info(pending_messages)")}
         if "role" not in pending_columns:
             c.execute("ALTER TABLE pending_messages ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
@@ -257,7 +274,7 @@ def task(task_id):
     item = one("SELECT * FROM tasks WHERE id=?", (task_id,))
     if item:
         item["plan"] = json.loads(item["plan"])
-        item["messages"] = rows("SELECT id,role,body,created_at FROM messages WHERE task_id=? ORDER BY rowid", (task_id,))
+        item["messages"] = rows("SELECT id,role,body,origin,created_at FROM messages WHERE task_id=? ORDER BY rowid", (task_id,))
     return item
 
 

@@ -2,7 +2,7 @@ export type Folder = { id: string; name: string; parent_id: string | null }
 export type Document = { id: string; name: string; folder_id: string | null; access_level: string; created_at: string }
 export type Workspace = { id: string; name: string; path: string | null; created_at: string }
 export type TaskSummary = { id: string; goal: string; status: string; mode: string; route: string; workspace_id: string; created_at: string }
-export type Task = TaskSummary & { plan: string[]; result: string; cursor: number; access_level: string; permission_mode: 'read_only' | 'ask' | 'full'; plan_approval_required: number; model_name: string | null; conversation_summary: string; messages: { role: string; body: string }[] }
+export type Task = TaskSummary & { plan: string[]; result: string; cursor: number; access_level: string; permission_mode: 'read_only' | 'ask' | 'full'; plan_approval_required: number; model_name: string | null; conversation_summary: string; messages: { id: string; role: string; body: string; origin?: string }[] }
 export type TraceEvent = { id: number; kind: string; payload: string; created_at: string }
 export type Approval = { id: string; task_id: string; tool: string; effect: string; arguments: string; decision: string | null; created_at: string }
 

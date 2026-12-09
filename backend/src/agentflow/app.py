@@ -29,7 +29,7 @@ from agentflow.retrieval import knowledge
 
 from agentflow.runtime import compaction, python_harness
 
-from agentflow.scheduling import schedule
+from agentflow.scheduling import project_monitor, schedule
 
 
 async def _run_schedules():
@@ -41,6 +41,11 @@ async def _run_schedules():
         except Exception:
             import logging
             logging.getLogger(__name__).exception("Scheduled task dispatch failed")
+        try:
+            await asyncio.to_thread(project_monitor.process_due)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Project monitor dispatch failed")
         await asyncio.sleep(15)
 
 
@@ -122,6 +127,13 @@ class ScheduleInput(BaseModel):
 
 class ScheduleAction(BaseModel):
     action: str
+
+
+class ProjectMonitorInput(BaseModel):
+    title: str
+    workspace_id: str
+    conversation_id: str
+    interval_minutes: int = 60
 
 
 class PlanDecision(BaseModel):
@@ -249,6 +261,28 @@ def add_schedule(data: ScheduleInput):
 def schedule_action(schedule_id: str, data: ScheduleAction):
     try:
         return schedule.edit(schedule_id, data.action)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/project-monitors")
+def project_monitors():
+    return project_monitor.list_monitors()
+
+
+@app.post("/api/project-monitors")
+def create_project_monitor(data: ProjectMonitorInput):
+    try:
+        return project_monitor.create(data.title, data.workspace_id,
+                                      data.conversation_id, data.interval_minutes)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/project-monitors/{monitor_id}/action")
+def project_monitor_action(monitor_id: str, data: ScheduleAction):
+    try:
+        return project_monitor.action(monitor_id, data.action)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
