@@ -16,7 +16,7 @@ def _load_local_env():
     for line in path.read_text(encoding="utf-8").splitlines():
         key, separator, value = line.partition("=")
         key = key.strip()
-        if separator and (key.startswith("AGENTFLOW_MODEL_") or key in {"AGENTFLOW_EXTERNAL_AGENTS", "AGENTFLOW_TIMEZONE"}) and key not in os.environ:
+        if separator and (key.startswith("AGENTFLOW_MODEL_") or key.startswith("AGENTFLOW_EMBEDDING_") or key.startswith("AGENTFLOW_RERANK_") or key in {"AGENTFLOW_EXTERNAL_AGENTS", "AGENTFLOW_TIMEZONE", "AGENTFLOW_MCP_SERVERS"}) and key not in os.environ:
             os.environ[key] = value.strip().strip('"').strip("'")
 
 

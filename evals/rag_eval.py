@@ -83,6 +83,7 @@ def build(corpus: str, passages: int | None, queries: int | None, seed: int) -> 
 
 # -------------------------------------------------------------------- ingest
 def ingest(corpus: str, batch_embed: int = 128, batch_size: int = 1000) -> None:
+    from agentflow.runtime import gateway  # noqa: F401  loads .env into os.environ
     from agentflow.persistence import store
     from agentflow.retrieval import knowledge
 
@@ -150,6 +151,7 @@ def _embed_batch(gateway, vector, store, ids, texts) -> None:
 
 # ---------------------------------------------------------------------- eval
 def evaluate(corpus: str, k: int, n_queries: int, deep: bool, clearance: str) -> None:
+    from agentflow.runtime import gateway  # noqa: F401  loads .env into os.environ
     from agentflow.persistence import store
     from agentflow.retrieval import agentic, knowledge
 
