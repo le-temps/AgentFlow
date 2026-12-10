@@ -68,6 +68,8 @@ export default function DesktopApp() {
   const [conversationTab, setConversationTab] = useState<'conversation' | 'trace'>('conversation')
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [planOpen, setPlanOpen] = useState(true)
+  const [tocOpen, setTocOpen] = useState(false)
+  const [activeTurnId, setActiveTurnId] = useState('')
   const [mode, setMode] = useState<'auto' | 'agent' | 'chat' | 'task' | 'delegate'>('auto')
   const [viewport, setViewport] = useState(() => window.innerWidth)
   const [tasks, setTasks] = useState<TaskSummary[]>([])
@@ -215,6 +217,7 @@ export default function DesktopApp() {
       .map(message => ({ ...message, turnIndex: message.role === 'user' ? turnIndex++ : null }))
   }, [task?.messages])
   const renderedTurns = messageRows.filter(message => message.role === 'user').length
+  const userTurns = messageRows.filter(message => message.role === 'user')
   const latestTurn = trace.reduce((last, event, i) => event.kind === 'turn_started' ? i : last, -1)
   const liveDraft = (() => {
     const deltas = trace.slice(latestTurn + 1)
@@ -275,6 +278,20 @@ export default function DesktopApp() {
       const res = await api<{ body: string; location: string }>(`/documents/${doc.id}/chunk?location=${encodeURIComponent(location)}`)
       await viewDocument(doc.id, { location: res.location || location, excerpt: res.body })
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+  function handleConversationScroll(event: React.UIEvent<HTMLDivElement>) {
+    const container = event.currentTarget
+    const top = container.getBoundingClientRect().top + 90
+    let current = ''
+    for (const message of userTurns) {
+      const el = document.getElementById(`af-msg-${message.id}`)
+      if (el && el.getBoundingClientRect().top <= top) current = message.id
+    }
+    setActiveTurnId(current)
+  }
+  function scrollToTurn(id: string) {
+    document.getElementById(`af-msg-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    setActiveTurnId(id)
   }
   function askText(title: string, value = '', multiline = false, onOk: (value: string) => void) {
     setAsk({ title, value, multiline, confirm: false, onOk })
@@ -509,10 +526,10 @@ export default function DesktopApp() {
             <div className="af-documents"><div className="af-documents-head"><div><strong>{folderId ? folders.find(f => f.id === folderId)?.name : '全部资料'}</strong><small>支持 PDF、DOCX 和 TXT；扫描版 PDF 可选 OCR</small></div><label>资料级别 <select value={uploadLevel} onChange={e => setUploadLevel(e.target.value)}>{ACCESS_LEVELS.map(level => <option key={level} value={level}>{ACCESS_LEVEL_LABELS[level]}</option>)}</select></label></div><div className="af-document-list">{visibleDocs.map(doc => <div className="af-document" key={doc.id}><div className="af-file-icon"><FileText size={19} /></div><div className="af-document-info"><strong className="af-doc-name" title="点击查看内容" onClick={() => void viewDocument(doc.id)}>{doc.name}</strong><small>{ACCESS_LEVEL_LABELS[doc.access_level] || doc.access_level} · {doc.created_at?.slice(0, 16)}</small></div><select aria-label="移动文件" value={doc.folder_id || ''} onChange={e => void run(() => api(`/documents/${doc.id}`, json('PATCH', { folder_id: e.target.value || null })))}><option value="">默认知识库</option>{folders.map(folder => <option value={folder.id} key={folder.id}>{folder.name}</option>)}</select><button title="重命名" onClick={() => askText('新文件名', doc.name, false, name => { if (name.trim()) void run(() => api(`/documents/${doc.id}`, json('PATCH', { name: name.trim() }))) })}><MoreHorizontal size={17} /></button><button title="删除" onClick={() => askConfirm(`删除 ${doc.name}？`, () => void run(() => api(`/documents/${doc.id}`, { method: 'DELETE' })))}><Trash2 size={17} /></button></div>)}{visibleDocs.length === 0 && <div className="af-empty-docs"><Upload size={24} /><strong>这里还没有资料</strong><span>上传文件后，Agent 就可以从中查找证据。</span></div>}</div>{documents.length < docTotal && <div className="af-load-more"><button onClick={() => void loadMoreDocuments()}>加载更多（已显示 {documents.length} / {docTotal}）</button></div>}</div></div>
         </> : <>
           <div className="af-conversation-head"><div><h1>{task ? task.goal : selected ? tasks.find(entry => entry.id === selected)?.goal || '正在打开对话…' : '新对话'}</h1></div><div className="af-conversation-actions">{task && <span className={`af-status ${task.status}`}><span className="af-state-dot" />{statusText[task.status] || task.status}</span>}<button title={inspectorOpen ? '隐藏详情' : '显示详情'} onClick={() => setInspectorOpen(!inspectorOpen)}>{inspectorOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}</button></div></div>
-          <div className="af-main-tabs"><button className={conversationTab === 'conversation' ? 'active' : ''} onClick={() => setConversationTab('conversation')}>对话</button><button className={conversationTab === 'trace' ? 'active' : ''} onClick={() => setConversationTab('trace')}>轨迹</button></div>
-          {openingConversation ? <div className="af-conversation-loading" role="status">正在打开对话…</div> : conversationTab === 'trace' ? <TraceView events={events} /> : !task ? <div className="af-welcome"><div className="af-welcome-mark"><Sparkles size={28} /></div><h2>你的个人 Agent</h2></div> : <div className="af-conversation-scroll">
+          <div className="af-main-tabs"><button className={conversationTab === 'conversation' ? 'active' : ''} onClick={() => setConversationTab('conversation')}>对话</button><button className={conversationTab === 'trace' ? 'active' : ''} onClick={() => setConversationTab('trace')}>轨迹</button><button className={tocOpen ? 'active' : ''} onClick={() => setTocOpen(!tocOpen)}>目录</button></div>
+          {openingConversation ? <div className="af-conversation-loading" role="status">正在打开对话…</div> : conversationTab === 'trace' ? <TraceView events={events} /> : !task ? <div className="af-welcome"><div className="af-welcome-mark"><Sparkles size={28} /></div><h2>你的个人 Agent</h2></div> : <div className="af-conversation-scroll" onScroll={handleConversationScroll}>
             {messageRows.map(message => message.role === 'user'
-              ? <div className="af-turn-block" key={message.id}>
+              ? <div className="af-turn-block" id={`af-msg-${message.id}`} key={message.id}>
                   <div className="af-message user"><div className="af-bubble">{message.body}</div></div>
                   {message.turnIndex !== null && turns[message.turnIndex] && <TurnTrace events={turns[message.turnIndex]} />}
                 </div>
@@ -556,6 +573,7 @@ export default function DesktopApp() {
           </div>
         </>}
       </main>
+      {tocOpen && task && <aside className="af-toc"><div className="af-toc-head"><strong>目录</strong><span>{userTurns.length} 段</span><button title="关闭目录" onClick={() => setTocOpen(false)}>×</button></div><div className="af-toc-list">{userTurns.map((message, i) => <button key={message.id} className={activeTurnId === message.id ? 'active' : ''} onClick={() => scrollToTurn(message.id)}><span className="af-toc-index">{i + 1}</span><p>{message.body.slice(0, 42) || '(空)'}</p></button>)}{userTurns.length === 0 && <p className="af-toc-empty">暂无对话</p>}</div></aside>}
       {view === 'tasks' && inspectorOpen && <aside className="af-inspector"><div className="af-inspector-header"><strong>任务详情</strong><button onClick={() => setInspectorOpen(false)}><PanelRightClose size={17} /></button></div><div className="af-inspector-tabs"><button className={inspector === 'plan' ? 'active' : ''} onClick={() => setInspector('plan')}>计划</button><button className={inspector === 'sources' ? 'active' : ''} onClick={() => setInspector('sources')}>证据</button><button className={inspector === 'activity' ? 'active' : ''} onClick={() => setInspector('activity')}>轨迹</button></div>{task ? <div className="af-inspector-body">{inspector === 'plan' && (['chat', 'agent'].includes(task.route) ? <div className="af-inspector-empty">个人 Agent 的工具调用与任务委派可在轨迹中查看。</div> : <><SectionTitle>执行进度 <span>{task.cursor}/{task.plan.length}</span></SectionTitle><ol className="af-inspector-steps">{task.plan.map((step, i) => <li key={i} className={i < task.cursor ? 'done' : ''}><span>{i < task.cursor ? <Check size={13} /> : i + 1}</span><p>{step}</p></li>)}</ol><div className="af-inspector-actions">{task.status === 'running' && <button onClick={() => void run(() => api(`/tasks/${task.id}/pause`, { method: 'POST' }))}><CirclePause size={15} /> 暂停任务</button>}{['paused', 'failed'].includes(task.status) && <button onClick={() => void run(() => api(`/tasks/${task.id}/resume`, { method: 'POST' }))}><Play size={15} /> 恢复任务</button>}{task.status === 'waiting_approval' && <button className="primary" onClick={() => void run(() => api(`/tasks/${task.id}/approve-plan`, json('POST', {})))}><Check size={15} /> 确认计划</button>}{['waiting_approval', 'paused', 'failed'].includes(task.status) && <button onClick={() => askText('每行一个步骤', task.plan.join('\n'), true, value => { if (value.trim()) void run(() => api(`/tasks/${task.id}/reroute`, json('POST', { plan: value.split('\n').map(s => s.trim()).filter(Boolean), reason: '用户修改计划' }))) })}><LayoutPanelLeft size={15} /> 修改计划</button>}</div></>)}{inspector === 'sources' && <><SectionTitle>引用资料 <span>{sources.length}</span></SectionTitle>{sources.map((source, i) => <div className="af-source" key={i} title="点击定位到原文" onClick={() => void viewDocument(String(source.document_id || ''), { location: String(source.location), excerpt: String(source.excerpt || '') })}><FileText size={15} /><div><strong>{String(source.document)}</strong><small>{String(source.location)}</small><p>{String(source.excerpt || '')}</p></div></div>)}{sources.length === 0 && <p className="af-muted">检索结果会显示在这里。</p>}</>}{inspector === 'activity' && <><SectionTitle>执行轨迹 <span>{trace.filter(e => e.kind === 'agent_call' || e.kind === 'harness_step_started').length}</span></SectionTitle><TraceCompact events={events} /></>}</div> : <div className="af-inspector-empty"><Search size={22} /><span>选择任务后查看计划、证据和执行轨迹。</span></div>}</aside>}
     </div>
     {viewingDoc && <div className="af-doc-viewer-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setViewingDoc(null) }}><div className="af-doc-viewer" role="dialog" aria-modal="true" aria-label={viewingDoc.name}><div className="af-doc-viewer-head"><h2>{viewingDoc.name}</h2><button onClick={() => setViewingDoc(null)}>关闭</button></div>{viewingDoc.focus && <div className="af-doc-focus-bar"><FileText size={13} /> 证据定位：{viewingDoc.focus.location}</div>}{viewingDoc.sections.length > 0 && <div className="af-doc-viewer-toc">{viewingDoc.sections.map(section => <span key={section.id} className={`af-doc-toc-l${section.level}`}>{section.title}</span>)}</div>}<pre className="af-doc-viewer-body">{viewingDoc.focus ? highlightBody(viewingDoc.body, viewingDoc.focus.excerpt) : viewingDoc.body}</pre></div></div>}
