@@ -22,7 +22,7 @@ from agentflow.memory import agent_memory, goal
 
 from agentflow.persistence import store
 
-from agentflow.retrieval import agentic, document, knowledge, knowledge_agent
+from agentflow.retrieval import agentic, document, knowledge, knowledge_agent, viking
 
 from agentflow.runtime import code_runner, python_harness
 
@@ -284,6 +284,60 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
             "query": {"type": "string"}, "limit": {"type": "integer"}},
             "required": ["query"], "additionalProperties": False},
         lambda args: agentic.search_deep(args["query"], args.get("limit", 5), clearance)))
+
+    def search_knowledge(args):
+        res = viking.search(args["query"], clearance=clearance, limit=args.get("limit", 5))
+        return {
+            "chunks": [{"uri": h["id"], "document_id": h["document_id"], "document": h["document"],
+                        "heading": h["heading"], "location": h["location"], "excerpt": h["body"][:500]}
+                       for h in res["chunks"]],
+            "sections": [{"uri": a["uri"], "document_id": a["document_id"], "level": a["level"],
+                          "title": a["title"], "document": a["document"], "abstract": a["abstract"]}
+                         for a in res["abstracts"]],
+        }
+
+    def list_sections(args):
+        uri = args.get("uri")
+        document_id = args.get("document_id")
+        if uri is None and not document_id:
+            return {"error": "列根目录需传 document_id，或传一个 section 的 uri"}
+        return viking.list_children(uri, document_id)
+
+    def grep_section(args):
+        return viking.grep(args["uri"], args["query"], clearance=clearance, limit=args.get("limit", 10))
+
+    def read_section(args):
+        obj = viking.read(args["uri"], args.get("limit", 50))
+        if obj is None:
+            return {"error": f"no object at uri {args['uri']}"}
+        return obj
+
+    registry.register(python_harness.Tool(
+        "search_knowledge", "Search the knowledge base across chunks AND section summaries. "
+        "Returns URIs that can be passed to list_sections / grep_section / read_section for navigation.",
+        {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+         "required": ["query"], "additionalProperties": False}, search_knowledge))
+    registry.register(python_harness.Tool(
+        "list_sections", "List the child sections of a directory. Omit uri (with document_id) to list "
+        "the document's top-level sections.",
+        {"type": "object", "properties": {"uri": {"type": "string"}, "document_id": {"type": "string"}},
+         "additionalProperties": False}, list_sections))
+    registry.register(python_harness.Tool(
+        "grep_section", "Lexically search chunks within a section subtree (by section uri)",
+        {"type": "object", "properties": {"uri": {"type": "string"}, "query": {"type": "string"},
+                                          "limit": {"type": "integer"}},
+         "required": ["uri", "query"], "additionalProperties": False}, grep_section))
+    registry.register(python_harness.Tool(
+        "read_section", "Read the content of a section (abstract + chunks) or a chunk by its URI",
+        {"type": "object", "properties": {"uri": {"type": "string"}, "limit": {"type": "integer"}},
+         "required": ["uri"], "additionalProperties": False}, read_section))
+    registry.register(python_harness.Tool(
+        "search_knowledge_deep", "Adaptive deep search over the knowledge base: one-round retrieval "
+        "augmented by past experience, escalating to multi-round only when evidence is insufficient.",
+        {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+         "required": ["query"], "additionalProperties": False},
+        lambda args: viking.retrieve_adaptive(args["query"], clearance, args.get("limit", 5))))
+
     registry.register(python_harness.Tool(
         "list_documents", "List the documents uploaded to the knowledge base",
         {"type": "object", "properties": {}, "additionalProperties": False}, list_documents))
