@@ -141,20 +141,93 @@ def delegate(agent: str, task: str, task_id: str | None = None,
     return _delegate_computer_use(spec, task)
 
 
-def _delegate_computer_use(spec: AgentSpec, task: str,
-                           follow_ups: list[str] | None = None) -> tuple[str, list[AgentTurn]]:
-    """Drive a desktop agent via computer-use: send task (+follow-ups), read each reply."""
-    from agentflow.infra import computer_use
-    if not computer_use.enabled():
-        raise RuntimeError("Computer use is only available on Windows")
+def _cua_call(name: str, args: dict) -> dict:
+    """Call one cua-driver MCP tool (configured via AGENTFLOW_MCP_SERVERS)."""
+    from agentflow.adapters import mcp_client
+    for server in mcp_client._servers_from_env():
+        if server.get("name") == "cua":
+            return mcp_client._call_tool(server, name, args)
+    raise RuntimeError("cua MCP server is not configured")
+
+
+def _cua_find_window(title: str) -> tuple[int, int] | None:
+    """Return (pid, window_id) for a window whose title contains `title`."""
+    import re
+    res = _cua_call("list_windows", {})
+    for line in res.get("text", "").splitlines():
+        if title.lower() not in line.lower():
+            continue
+        match = re.search(r"\(pid\s+(\d+)\).*\[window_id:\s*(\d+)\]", line)
+        if match:
+            return int(match.group(1)), int(match.group(2))
+    return None
+
+
+def _delegate_via_cua(spec: AgentSpec, task: str,
+                      follow_ups: list[str] | None = None) -> tuple[str, list[AgentTurn]]:
+    """Drive a GUI agent via cua-driver (background activation + key delivery + OCR read)."""
+    import re
+    import time
+    found = _cua_find_window(spec.window_title)
+    if not found:
+        raise RuntimeError(f"cua: no window matches '{spec.window_title}'")
+    pid, window_id = found
     turns: list[AgentTurn] = []
     for message in [task] + list(follow_ups or []):
-        computer_use.send_to_window(spec.window_title, message)
-        reply = computer_use.read_window_reply(spec.window_title)
+        _cua_call("bring_to_front", {"pid": pid, "window_id": window_id})
+        # Put the text on the clipboard, paste into the app via a background hotkey,
+        # and submit with a background return key (no foreground-steal needed).
+        import win32clipboard
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardText(message, win32clipboard.CF_UNICODETEXT)
+        finally:
+            win32clipboard.CloseClipboard()
+        _cua_call("hotkey", {"pid": pid, "window_id": window_id, "keys": ["ctrl", "v"]})
+        _cua_call("press_key", {"pid": pid, "window_id": window_id, "key": "return"})
+        time.sleep(5)
+        # Read the reply: desktop screenshot -> OCR.
+        shot = _cua_call("get_desktop_state", {"screenshot_out_file": _cua_screenshot_path()})
+        text = shot.get("text", "")
+        match = re.search(r"([A-Z]:[^\s]+\.png)", text)
+        reply = ""
+        if match:
+            from agentflow.infra import computer_use
+            reply = computer_use.ocr_text(match.group(1))
         turns.append(AgentTurn("user", message))
-        turns.append(AgentTurn("assistant", reply))
+        turns.append(AgentTurn("assistant", reply or "(未识别到回复)"))
     final = turns[-1].text if turns else ""
-    return f"{spec.label} 回复：\n{final}", turns
+    return f"{spec.label} 回复（cua-driver）：\n{final}", turns
+
+
+def _cua_screenshot_path() -> str:
+    from pathlib import Path
+    import tempfile
+    return str(Path(tempfile.gettempdir()) / "agentflow-cua-shot.png")
+
+
+def _delegate_computer_use(spec: AgentSpec, task: str,
+                           follow_ups: list[str] | None = None) -> tuple[str, list[AgentTurn]]:
+    """Drive a desktop agent via computer-use: send task (+follow-ups), read each reply.
+
+    Tries cua-driver (background, no foreground-steal) first; falls back to the
+    pywin32 foreground automation when cua-driver is unavailable.
+    """
+    try:
+        return _delegate_via_cua(spec, task, follow_ups)
+    except Exception as exc:  # noqa: BLE001
+        from agentflow.infra import computer_use
+        if not computer_use.enabled():
+            raise RuntimeError(f"Computer use unavailable (cua: {exc})") from exc
+        turns: list[AgentTurn] = []
+        for message in [task] + list(follow_ups or []):
+            computer_use.send_to_window(spec.window_title, message)
+            reply = computer_use.read_window_reply(spec.window_title)
+            turns.append(AgentTurn("user", message))
+            turns.append(AgentTurn("assistant", reply))
+        final = turns[-1].text if turns else ""
+        return f"{spec.label} 回复：\n{final}", turns
 
 
 def dialogue(agent: str, messages: list[str]) -> list[AgentTurn]:
