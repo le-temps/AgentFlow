@@ -388,6 +388,21 @@ def add_document(folder_id, name, content, access_level="public", on_progress=No
                                   (chunk_id, len(vec), vector.pack(vec)))
         except Exception:
             pass  # degrade to BM25-only indexing
+    # Page-level embedding: one vector per document part (a PDF page / docx paragraph
+    # block) for coarse semantic location before fine-grained chunk lookup.
+    if embeddings_available() and len(parts) > 1:
+        try:
+            page_texts = [text for _, text in parts if text.strip()]
+            page_locations = [location for location, text in parts if text.strip()]
+            if page_texts:
+                page_vecs = _embed(page_texts)
+                with store.db() as c:
+                    for (loc, _text), vec in zip(zip(page_locations, page_texts), page_vecs):
+                        if vec:
+                            c.execute("INSERT INTO page_embeddings(document_id,page_location,dim,vector) "
+                                      "VALUES(?,?,?,?)", (doc_id, loc, len(vec), vector.pack(vec)))
+        except Exception:
+            pass  # page vectors are optional
     # VikingRAG bottom-up abstracts + section embeddings (best-effort, needs model).
     if sections and embeddings_available():
         if on_progress:
@@ -552,3 +567,29 @@ def search(query, limit=5, clearance="public"):
         except Exception:
             pass
     return _adjacent(fused, limit)
+
+
+def search_pages(query: str, clearance: str = "public", limit: int = 5) -> list[dict]:
+    """Coarse page-level semantic search (long PDFs: find the page, then the chunk)."""
+    allowed = allowed_levels(clearance)
+    marks = ",".join("?" for _ in allowed)
+    rows = store.rows(
+        f"""SELECT e.document_id,e.page_location,e.dim,e.vector,d.name AS document
+             FROM page_embeddings e JOIN documents d ON d.id=e.document_id
+             WHERE d.access_level IN ({marks}) AND d.superseded=0""", tuple(allowed))
+    if not rows:
+        return []
+    dim = max({r["dim"] for r in rows}, key=lambda d: sum(1 for r in rows if r["dim"] == d))
+    same = [r for r in rows if r["dim"] == dim]
+    matrix = np.vstack([vector.unpack(r["vector"]) for r in same])
+    try:
+        qvec = _embed([query])[0]
+    except Exception:
+        return []
+    top = vector.cosine_topk(qvec, matrix, list(range(len(same))), limit)
+    out = []
+    for index, score in top:
+        r = same[index]
+        out.append({"document_id": r["document_id"], "document": r["document"],
+                    "page_location": r["page_location"], "rank": score, "type": "page"})
+    return out

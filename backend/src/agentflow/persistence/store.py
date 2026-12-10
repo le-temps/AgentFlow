@@ -71,6 +71,10 @@ def init():
         CREATE TABLE IF NOT EXISTS section_embeddings (
           section_id TEXT PRIMARY KEY REFERENCES sections(id) ON DELETE CASCADE,
           dim INTEGER NOT NULL, vector BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS page_embeddings (
+          document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          page_location TEXT NOT NULL, dim INTEGER NOT NULL, vector BLOB NOT NULL,
+          PRIMARY KEY(document_id, page_location));
         CREATE TABLE IF NOT EXISTS experience_edges (
           id TEXT PRIMARY KEY,
           query_embedding BLOB NOT NULL, dim INTEGER NOT NULL,

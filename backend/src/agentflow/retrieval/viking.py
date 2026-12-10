@@ -20,10 +20,11 @@ from agentflow.retrieval import knowledge, vector
 
 
 def search(query: str, clearance: str = "public", limit: int = 5) -> dict:
-    """Semantic search over chunks and section abstracts (multi-granular)."""
+    """Semantic search over chunks, section abstracts and pages (multi-granular)."""
     chunks = knowledge.search(query, limit=limit, clearance=clearance)
     abstracts = _search_abstracts(query, clearance, limit)
-    return {"chunks": chunks, "abstracts": abstracts}
+    pages = knowledge.search_pages(query, clearance, limit)
+    return {"chunks": chunks, "abstracts": abstracts, "pages": pages}
 
 
 def _search_abstracts(query: str, clearance: str, limit: int) -> list[dict]:
