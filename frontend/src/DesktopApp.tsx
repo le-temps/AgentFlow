@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, BookOpen, Bot, BrainCircuit, CalendarClock, Check, ChevronDown, ChevronRight, CirclePause, FileText, Folder, FolderPlus, LayoutPanelLeft, MoreHorizontal, PanelRightClose, PanelRightOpen, Play, Plus, Puzzle, Search, Settings2, Shield, Sparkles, Trash2, Upload } from 'lucide-react'
+import { ArrowUp, BookOpen, Bot, BrainCircuit, CalendarClock, Check, ChevronDown, ChevronRight, CirclePause, FileText, Folder, FolderPlus, LayoutPanelLeft, MoreHorizontal, PanelRightClose, PanelRightOpen, Play, Plus, Puzzle, Search, Settings2, Shield, Sparkles, Square, Trash2, Upload } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ACCESS_LEVELS, ACCESS_LEVEL_LABELS, api, approveTool, getApprovals, getDocuments, getEvents, getFolders, getTask, getTasks, getWorkspaces, json, type Approval, type Document, type Folder as FolderType, type Task, type TaskSummary, type TraceEvent, type Workspace } from './api'
@@ -438,8 +438,8 @@ export default function DesktopApp() {
                   <div className="af-bubble af-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.body}</ReactMarkdown></div>
                 </div>)}
             {turns.slice(renderedTurns).map((turn, index) => <TurnTrace key={`extra-turn-${index}`} events={turn} />)}
-            {!task.result && liveDraft && <div className="af-message assistant"><div className="af-bubble af-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{liveDraft}</ReactMarkdown></div></div>}
-            {!task.result && !liveDraft && ['queued', 'running', 'waiting_approval'].includes(task.status) && <div className="af-working"><span className="af-pulse" />{task.status === 'waiting_approval' ? '等待你确认执行计划' : '正在思考…'}</div>}
+            {!task.result && liveDraft && <div className="af-message assistant"><div className="af-bubble af-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{liveDraft}</ReactMarkdown></div><button className="af-stop" title="停止生成" onClick={() => void run(() => api(`/tasks/${task.id}/pause`, { method: 'POST' }))}><Square size={14} /> 停止</button></div>}
+            {!task.result && !liveDraft && ['queued', 'running', 'waiting_approval'].includes(task.status) && <div className="af-working"><span className="af-pulse" />{task.status === 'waiting_approval' ? '等待你确认执行计划' : '正在思考…'}{task.status === 'running' && <button className="af-stop" title="停止" onClick={() => void run(() => api(`/tasks/${task.id}/pause`, { method: 'POST' }))}><Square size={14} /> 停止</button>}</div>}
           </div>}
           {task && pendingQuestions && <QuestionCard key={pendingQuestions.id} pending={pendingQuestions} busy={busy} onAnswer={answerQuestions} />}
           {task && approvals.length > 0 && <div className="af-approval-banner">{approvals.map(a => <div className="af-approval-item" key={a.id}><div className="af-approval-info"><strong>请求授权 · {a.tool}</strong><small>{a.effect} 操作</small><pre>{a.arguments}</pre></div><div className="af-approval-actions"><button className="af-approve" onClick={() => void decideApproval(a.id, 'approved')}>批准</button><button className="af-deny" onClick={() => void decideApproval(a.id, 'denied')}>拒绝</button></div></div>)}</div>}<div className="af-composer-shell" ref={composerShell}>

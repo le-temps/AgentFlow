@@ -733,7 +733,7 @@ async def stream(task_id: str, after: int = 0):
 
 @app.post("/api/tasks/{task_id}/pause")
 def pause(task_id: str):
-    store.run("UPDATE tasks SET cancel_requested=1 WHERE id=?", (task_id,))
+    engine.cancel(task_id)
     return {"ok": True}
 
 

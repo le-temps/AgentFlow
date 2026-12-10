@@ -112,7 +112,7 @@
 .af-message { margin-bottom: 16px; }
 .af-turn-block { padding-bottom: 10px; }
 .af-message.user .af-bubble { padding: 8px 13px; font-size: 13px; }
-.af-message.assistant .af-bubble { font-size: 14px; line-height: 1.65; }
+.af-message.assistant .af-bubble { font-size: 14px; line-height: 1.65; }.af-stop { display: inline-flex; align-items: center; gap: 5px; margin: 8px 0 0; padding: 5px 11px; border: 1px solid #e0e4ea; border-radius: 8px; background: #fff; color: #b0323a; font-size: 12px; cursor: pointer; }.af-stop:hover { background: #fdf0f1; border-color: #e5b7bb; }.af-working .af-stop { margin: 0 0 0 12px; }
 .af-markdown p { margin: .5em 0; }
 .af-composer-shell { width: calc(100% - 64px); max-width: 790px; margin-bottom: 8px; }
 .af-composer-shell .af-composer { padding: 12px 13px 9px; border-radius: 24px; }
