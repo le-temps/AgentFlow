@@ -325,7 +325,7 @@ export function splitTurns(events: TraceEvent[]): TraceEvent[][] {
 }
 
 export function TurnTrace({ events }: { events: TraceEvent[] }) {
-  const [open, setOpen] = useState(true)
+  const [open, setOpen] = useState(false)
   const nodes = buildTraceNodes(parseEvents(events))
   const calls = nodes.filter((n): n is Extract<TraceNode, { type: 'call' }> => n.type === 'call')
   if (calls.length === 0) return null
