@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from agentflow.persistence import store
 from agentflow.retrieval import chunking, knowledge
@@ -81,6 +82,61 @@ class TestStructureStorage(unittest.TestCase):
         self.assertEqual(row["heading"], "数据集")
         self.assertEqual(row["heading_level"], 3)
         self.assertEqual(json.loads(row["heading_path"]), ["论文", "方法", "数据集"])
+
+
+class _FakeMarkdownResult:
+    @property
+    def markdown(self):
+        return {"markdown_texts": "# 标题\n这是正文。", "markdown_images": {}}
+
+
+class TestLayoutStructure(unittest.TestCase):
+    def setUp(self):
+        self._saved = knowledge._structure_unavailable
+        knowledge._structure_unavailable = False
+
+    def tearDown(self):
+        knowledge._structure_unavailable = self._saved
+
+    def test_extract_markdown_from_property(self):
+        self.assertEqual(knowledge._extract_markdown(_FakeMarkdownResult()),
+                         "# 标题\n这是正文。")
+
+    def test_extract_markdown_from_plain_dict(self):
+        self.assertEqual(knowledge._extract_markdown({"markdown": "## x\n内容"}), "## x\n内容")
+
+    def test_pdf_markdown_parts(self):
+        pipe = MagicMock()
+        pipe.predict.return_value = [_FakeMarkdownResult(), _FakeMarkdownResult()]
+        with patch.object(knowledge, "_structure_pipeline", return_value=pipe):
+            parts = knowledge._pdf_markdown_parts(b"%PDF-1.4 fake")
+        self.assertEqual(parts, [("page 1", "# 标题\n这是正文。"),
+                                 ("page 2", "# 标题\n这是正文。")])
+
+    def test_pdf_markdown_unavailable_sets_flag(self):
+        with patch.object(knowledge, "_structure_pipeline", side_effect=ImportError("no paddle")):
+            self.assertIsNone(knowledge._pdf_markdown_parts(b"%PDF"))
+        self.assertTrue(knowledge._structure_unavailable)
+        # second call short-circuits without touching the pipeline again
+        self.assertIsNone(knowledge._pdf_markdown_parts(b"%PDF"))
+
+    def test_parse_pdf_prefers_structure_model(self):
+        with patch.object(knowledge, "_pdf_markdown_parts",
+                          return_value=[("page 1", "# 标题\n正文。")]):
+            self.assertEqual(knowledge.parse("a.pdf", b"x"),
+                             [("page 1", "# 标题\n正文。")])
+
+    def test_parse_pdf_falls_back_to_native_text(self):
+        fake_page = MagicMock()
+        fake_page.extract_text.return_value = (
+            "这是一段超过三十个字符的原生文本内容，用来触发原生提取路径而不是 OCR 分支。")
+        fake_reader = MagicMock()
+        fake_reader.pages = [fake_page]
+        with patch.object(knowledge, "_pdf_markdown_parts", return_value=None), \
+                patch.object(knowledge, "PdfReader", return_value=fake_reader):
+            parts = knowledge.parse("a.pdf", b"%PDF")
+        self.assertEqual(parts[0][0], "page 1")
+        self.assertIn("原生文本", parts[0][1])
 
 
 if __name__ == "__main__":

@@ -34,12 +34,16 @@ from agentflow.retrieval import chunking, vector
 
 
 def _ensure_paddle_cache() -> None:
-    """Redirect PaddlePaddle's model cache into the workspace.
+    """Redirect PaddlePaddle's model cache and disable OneDNN on Windows.
 
     ``~/.paddlex`` (HOME) is blocked by the sandbox, so model downloads and
-    their lock files fail with a permission error. Point the cache at the repo
-    so PaddleOCR/PP-StructureV3 can download and load models.
+    their lock files fail with a permission error; point the cache at the repo
+    so PaddleOCR/PP-StructureV3 can download and load models. OneDNN/MKLDNN
+    crashes on Windows (``pir::ArrayAttribute<DoubleAttribute>``), so disable it.
     """
+    if os.name == "nt":
+        os.environ.setdefault("FLAGS_use_mkldnn", "0")
+        os.environ.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "0")
     if "PADDLE_PDX_CACHE_HOME" not in os.environ:
         os.environ["PADDLE_PDX_CACHE_HOME"] = str(Path(__file__).resolve().parents[4] / ".paddlex")
 
@@ -149,6 +153,16 @@ def _structure_pipeline():
 
 def _extract_markdown(result) -> str:
     """Pull the markdown string from a PP-StructureV3 result (defensive shapes)."""
+    # result.markdown is a property returning {"markdown_texts": str, "markdown_images": {...}}
+    try:
+        md = result.markdown
+    except Exception:
+        md = None
+    if isinstance(md, dict):
+        for key in ("markdown_texts", "markdown"):
+            text = md.get(key)
+            if isinstance(text, str) and text.strip():
+                return text.strip()
     for candidate in (result, getattr(result, "json", None), getattr(result, "res", None)):
         if not isinstance(candidate, dict):
             continue
@@ -190,6 +204,11 @@ def _pdf_markdown_parts(content: bytes) -> list[tuple[str, str]] | None:
 def parse(name: str, content: bytes):
     suffix = Path(name).suffix.lower()
     if suffix == ".pdf":
+        # Prefer the layout-structure model: it produces markdown (headings,
+        # tables) directly. Falls back to native text + OCR when unavailable.
+        parts = _pdf_markdown_parts(content)
+        if parts:
+            return parts
         parts = []
         for i, page in enumerate(PdfReader(io.BytesIO(content)).pages):
             text = page.extract_text() or ""
