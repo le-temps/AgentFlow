@@ -206,8 +206,9 @@ def _fitz_markdown_parts(content: bytes) -> list[tuple[str, str]] | None:
     """Fast structure extraction for digital (text-layer) PDFs via PyMuPDF.
 
     Uses font-size heuristics to emit ``#`` headings and ``|`` tables in
-    milliseconds per page. Returns ``None`` for scanned PDFs (no text layer)
-    or when PyMuPDF is unavailable, so callers can fall back to the layout model.
+    milliseconds per page, and returns **per-page** parts (``page N``) so the
+    original page can always be located. Returns ``None`` for scanned PDFs
+    (no text layer) or when PyMuPDF is unavailable.
     """
     try:
         import pymupdf4llm
@@ -217,12 +218,21 @@ def _fitz_markdown_parts(content: bytes) -> list[tuple[str, str]] | None:
         pdf_path = Path(directory) / "doc.pdf"
         pdf_path.write_bytes(content)
         try:
-            md = pymupdf4llm.to_markdown(str(pdf_path), write_images=False)
+            chunks = pymupdf4llm.to_markdown(str(pdf_path), write_images=False, page_chunks=True)
         except Exception:
             return None
-    if not md or not md.strip():
-        return None
-    return [("markdown", md.strip())]
+    parts: list[tuple[str, str]] = []
+    for i, chunk in enumerate(chunks or []):
+        if isinstance(chunk, dict):
+            text = chunk.get("text") or ""
+            meta = chunk.get("metadata") or {}
+            page = meta.get("page") or (i + 1)
+        else:
+            text = str(chunk)
+            page = i + 1
+        if text.strip():
+            parts.append((f"page {page}", text.strip()))
+    return parts or None
 
 
 def parse(name: str, content: bytes):
