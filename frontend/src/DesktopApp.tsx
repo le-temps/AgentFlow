@@ -224,10 +224,12 @@ export default function DesktopApp() {
     body.append('folder_id', folderId)
     body.append('access_level', uploadLevel)
     setNotice(`正在导入 ${list.length} 个文件…`)
-    await run(async () => { await api('/documents/batch', { method: 'POST', body }) })
+    const result = await api<{ imports: { import_id: string }[] }>('/documents/batch', { method: 'POST', body })
+    const ids = new Set(result.imports.map(imp => imp.import_id))
     for (let i = 0; i < 90; i++) {
-      const res = await api<{ imports: { status: string }[] }>('/document-imports?limit=200')
-      if (!res.imports.some(imp => imp.status === 'pending')) break
+      const res = await api<{ imports: { id: string; status: string }[] }>('/document-imports?limit=200')
+      const mine = res.imports.filter(imp => ids.has(imp.id))
+      if (mine.length && mine.every(imp => imp.status !== 'pending')) break
       await new Promise(resolve => setTimeout(resolve, 2000))
     }
     await refreshList()

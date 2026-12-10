@@ -56,6 +56,8 @@ async def lifespan(_app):
     store.run("UPDATE tasks SET status='paused' WHERE status='running'")
     store.run("UPDATE worker_jobs SET status='interrupted',updated_at=CURRENT_TIMESTAMP "
               "WHERE status IN ('queued','running')")
+    store.run("UPDATE document_imports SET status='interrupted',error='服务重启，导入中断' "
+              "WHERE status='pending'")
     dsh.load_sessions()
     scheduler = asyncio.create_task(_run_schedules())
     try:
