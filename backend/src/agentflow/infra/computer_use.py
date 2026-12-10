@@ -104,6 +104,50 @@ def ocr_text(image_path: str) -> str:
     return "\n".join(line for line in lines if line.strip())
 
 
+def read_window_text(title: str) -> str:
+    """Read a window's text via Windows UI Automation (accessibility tree).
+
+    Focuses the target window, then walks the UIA tree of the foreground control.
+    Electron/Chromium apps often expose only the window title unless their
+    renderer accessibility is enabled, so callers should fall back to OCR.
+    """
+    try:
+        import uiautomation as auto
+    except ImportError as exc:
+        raise RuntimeError("uiautomation 未安装：uv pip install uiautomation") from exc
+    focus_window(title)
+    time.sleep(0.5)
+    control = auto.GetForegroundControl()
+    if not control or title.lower() not in control.Name.lower():
+        raise RuntimeError(f"Foreground window is {control.Name if control else None!r}, not {title!r}")
+    lines: list[str] = []
+
+    def walk(c, depth: int) -> None:
+        if depth > 12:
+            return
+        try:
+            name = c.Name.strip()
+            if name:
+                lines.append(name)
+        except Exception:
+            pass
+        try:
+            children = c.GetChildren()
+        except Exception:
+            return
+        for child in children:
+            walk(child, depth + 1)
+
+    walk(control, 0)
+    seen: set[str] = set()
+    unique: list[str] = []
+    for line in lines:
+        if line not in seen:
+            seen.add(line)
+            unique.append(line)
+    return "\n".join(unique)
+
+
 def cursor_position() -> dict:
     if not _WINDOWS:
         raise RuntimeError("Computer use is only available on Windows")

@@ -107,8 +107,16 @@ def _delegate_computer_use(spec: AgentSpec, task: str) -> str:
     import time
     time.sleep(5)  # give the agent time to start replying
     shot = computer_use.screenshot_window(spec.window_title)
-    reply = computer_use.ocr_text(shot["path"])
-    return f"{spec.label} 回复（OCR 识别）：\n{reply}\n\n窗口截图：{shot['path']}"
+    try:
+        reply = computer_use.read_window_text(spec.window_title)
+        source = "UIA"
+        if len(reply.strip()) <= len(spec.label):  # UIA only saw the title -> OCR fallback
+            reply = computer_use.ocr_text(shot["path"])
+            source = "OCR"
+    except Exception:
+        reply = computer_use.ocr_text(shot["path"])
+        source = "OCR"
+    return f"{spec.label} 回复（{source} 识别）：\n{reply}\n\n窗口截图：{shot['path']}"
 
 
 def decompose_and_delegate(task: str, task_id: str | None = None,
