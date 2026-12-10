@@ -772,6 +772,28 @@ def reroute(task_id: str, data: RerouteInput):
         raise HTTPException(409, str(exc)) from exc
 
 
+@app.get("/api/tasks/{task_id}/pending")
+def pending_messages(task_id: str):
+    if not store.task(task_id):
+        raise HTTPException(404)
+    return {"messages": store.pending_messages(task_id)}
+
+
+@app.put("/api/tasks/{task_id}/pending/{message_id}")
+def edit_pending_message(task_id: str, message_id: str, data: dict):
+    body = data.get("body") if isinstance(data, dict) else None
+    if not body or not body.strip():
+        raise HTTPException(422, "body required")
+    store.update_pending_message(message_id, body.strip())
+    return {"ok": True}
+
+
+@app.delete("/api/tasks/{task_id}/pending/{message_id}")
+def delete_pending_message(task_id: str, message_id: str):
+    store.delete_pending_message(message_id)
+    return {"ok": True}
+
+
 @app.post("/api/tasks/{task_id}/messages")
 def message(task_id: str, data: Goal):
     item = store.task(task_id)

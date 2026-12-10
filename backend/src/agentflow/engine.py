@@ -537,7 +537,7 @@ def _delegate_turn(task_id, item):
     try:
         emit(task_id, "agent_started", agent="delegator", input=item["goal"])
         try:
-            result = delegation_agents.decompose_and_delegate(item["goal"], task_id)
+            result = delegation_agents.decompose_and_delegate(item["goal"], task_id, cancel_token=token)
             text = _render_delegation(result)
         except RuntimeError as exc:
             text = f"委派未执行：{exc}"

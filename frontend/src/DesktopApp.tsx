@@ -75,6 +75,7 @@ export default function DesktopApp() {
   const [events, setEvents] = useState<TraceEvent[]>([])
   const [approvals, setApprovals] = useState<Approval[]>([])
   const [pendingQuestions, setPendingQuestions] = useState<PendingQuestions | null>(null)
+  const [pending, setPending] = useState<{ id: string; body: string; mode: string }[]>([])
   const [folders, setFolders] = useState<FolderType[]>([])
   const [documents, setDocuments] = useState<Document[]>([])
   const [docTotal, setDocTotal] = useState(0)
@@ -100,9 +101,9 @@ export default function DesktopApp() {
   const refreshTask = useCallback(async (id: string) => {
     if (selectedRef.current !== id) return
     const request = ++taskRequest.current
-    const [item, trace, pendingApprovals, questions] = await Promise.all([getTask(id), getEvents(id), getApprovals(id), api<PendingQuestions | null>(`/tasks/${id}/questions`)])
+    const [item, trace, pendingApprovals, questions, queued] = await Promise.all([getTask(id), getEvents(id), getApprovals(id), api<PendingQuestions | null>(`/tasks/${id}/questions`), api<{ messages: { id: string; body: string; mode: string }[] }>(`/tasks/${id}/pending`)])
     if (selectedRef.current !== id || request !== taskRequest.current) return
-    setTask(item); setEvents(trace); setApprovals(pendingApprovals); setPendingQuestions(questions)
+    setTask(item); setEvents(trace); setApprovals(pendingApprovals); setPendingQuestions(questions); setPending(queued.messages)
     setTasks(previous => previous.map(entry => entry.id === id ? { ...entry, status: item.status, goal: item.goal, route: item.route, workspace_id: item.workspace_id } : entry))
   }, [])
   function selectConversation(id: string | null) {
@@ -216,6 +217,22 @@ export default function DesktopApp() {
     await run(async () => {
       await api(`/tasks/${task.id}/messages`, json('POST', { goal: followUp.trim(), mode }))
       setFollowUp('')
+      if (selected) await refreshTask(selected)
+    })
+  }
+  async function editPendingMessage(message: { id: string; body: string }) {
+    const value = prompt('编辑排队中的消息', message.body)
+    if (value?.trim()) {
+      await run(async () => {
+        await api(`/tasks/${task!.id}/pending/${message.id}`, json('PUT', { body: value.trim() }))
+        if (selected) await refreshTask(selected)
+      })
+    }
+  }
+  async function deletePendingMessage(id: string) {
+    await run(async () => {
+      await api(`/tasks/${task!.id}/pending/${id}`, { method: 'DELETE' })
+      if (selected) await refreshTask(selected)
     })
   }
   async function decideApproval(approvalId: string, decision: 'approved' | 'denied') {
@@ -447,7 +464,9 @@ export default function DesktopApp() {
             {!task.result && !liveDraft && ['queued', 'running', 'waiting_approval'].includes(task.status) && <div className="af-working"><span className="af-pulse" />{task.status === 'waiting_approval' ? '等待你确认执行计划' : '正在思考…'}{task.status === 'running' && <button className="af-stop" title="停止" onClick={() => void run(() => api(`/tasks/${task.id}/pause`, { method: 'POST' }))}><Square size={14} /> 停止</button>}</div>}
           </div>}
           {task && pendingQuestions && <QuestionCard key={pendingQuestions.id} pending={pendingQuestions} busy={busy} onAnswer={answerQuestions} />}
-          {task && approvals.length > 0 && <div className="af-approval-banner">{approvals.map(a => <div className="af-approval-item" key={a.id}><div className="af-approval-info"><strong>请求授权 · {a.tool}</strong><small>{a.effect} 操作</small><pre>{a.arguments}</pre></div><div className="af-approval-actions"><button className="af-approve" onClick={() => void decideApproval(a.id, 'approved')}>批准</button><button className="af-deny" onClick={() => void decideApproval(a.id, 'denied')}>拒绝</button></div></div>)}</div>}<div className="af-composer-shell" ref={composerShell}>
+          {task && approvals.length > 0 && <div className="af-approval-banner">{approvals.map(a => <div className="af-approval-item" key={a.id}><div className="af-approval-info"><strong>请求授权 · {a.tool}</strong><small>{a.effect} 操作</small><pre>{a.arguments}</pre></div><div className="af-approval-actions"><button className="af-approve" onClick={() => void decideApproval(a.id, 'approved')}>批准</button><button className="af-deny" onClick={() => void decideApproval(a.id, 'denied')}>拒绝</button></div></div>)}</div>}
+          {pending.length > 0 && <div className="af-pending-queue">{pending.map(message => <div className="af-pending-item" key={message.id}><span className="af-pending-body">{message.body}</span><button className="af-pending-edit" onClick={() => void editPendingMessage(message)}>编辑</button><button className="af-pending-del" onClick={() => void deletePendingMessage(message.id)}>删除</button></div>)}</div>}
+          <div className="af-composer-shell" ref={composerShell}>
             {commandOpen && <ComposerCommands query={commandQuery} hasConversation={Boolean(task)} activeIndex={commandIndex} onSelect={id => void chooseCommand(id)} />}
             <div className="af-composer">
               <textarea
@@ -457,7 +476,7 @@ export default function DesktopApp() {
                 onChange={e => { const value = e.target.value; task ? setFollowUp(value) : setGoal(value); setCommandOpen(value.startsWith('/')); setCommandIndex(0) }}
                 placeholder={openingConversation ? '正在打开对话…' : task ? '继续聊，或补充要求…' : '发消息或创建任务，上传资料到知识库…'}
                 onKeyDown={handleComposerKeyDown}
-                disabled={busy || openingConversation || (task ? ['running', 'queued', 'waiting_approval'].includes(task.status) : false)}
+                disabled={busy || openingConversation || (task ? ['queued', 'waiting_approval'].includes(task.status) : false)}
               />
               <div className="af-composer-bottom">
                 <div className="af-composer-leading">
@@ -467,7 +486,7 @@ export default function DesktopApp() {
                 </div>
                 <div className="af-composer-trailing">
                   <label className="af-composer-select af-composer-mode"><select aria-label="对话模式" value={mode} onChange={e => setMode(e.target.value as 'auto' | 'agent' | 'chat' | 'task' | 'delegate')}><option value="auto">自动判断</option><option value="agent">个人 Agent</option><option value="chat">直接对话</option><option value="task">资料任务</option><option value="delegate">委派智能体</option></select><ChevronDown size={14} /></label>
-                  <button className="af-send" title="发送" aria-label="发送" disabled={busy || openingConversation || commandOpen || !(task ? followUp.trim() : goal.trim()) || (task ? ['running', 'queued', 'waiting_approval'].includes(task.status) : false)} onClick={() => void (task ? submitFollowUp() : submitTask())}><ArrowUp size={22} /></button>
+                  <button className="af-send" title="发送" aria-label="发送" disabled={busy || openingConversation || commandOpen || !(task ? followUp.trim() : goal.trim()) || (task ? ['queued', 'waiting_approval'].includes(task.status) : false)} onClick={() => void (task ? submitFollowUp() : submitTask())}><ArrowUp size={22} /></button>
                 </div>
               </div>
             </div>

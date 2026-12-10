@@ -265,13 +265,14 @@ def _apply_follow_up(results: list[DelegationResult], agent: str, question: str,
 
 
 def decompose_and_delegate(task: str, task_id: str | None = None,
-                           source_root=None) -> dict:
+                           source_root=None, cancel_token=None) -> dict:
     """Split a complex task across the available agents and delegate one subtask each.
 
     Splits into as many subtasks as there are enabled+reachable agents (capped at 4),
     injects each agent's recent memory into the routing context, records every
     delegation into the local cross-agent memory, then runs a reviewer feedback loop
     that re-asks agents (multi-round) when the merged result is insufficient.
+    Checks ``cancel_token`` between subtasks so a Stop settles as TurnCancelled.
     """
     available = [a for a in list_agents() if a["reachable"] and a["enabled"]]
     if not available:
@@ -300,6 +301,8 @@ def decompose_and_delegate(task: str, task_id: str | None = None,
         plan = [{"agent": names[i], "subtask": f"{task}（第 {i + 1}/{count} 部分）"} for i in range(count)]
     results: list[DelegationResult] = []
     for item in plan:
+        if cancel_token is not None:
+            cancel_token.check()
         agent, subtask = item["agent"], item["subtask"]
         turns: list[AgentTurn] = []
         try:
@@ -313,9 +316,13 @@ def decompose_and_delegate(task: str, task_id: str | None = None,
             result, ok, error = "", False, str(exc)
         results.append(DelegationResult(agent, subtask, result, ok, error, turns))
         _record_delegation(task_id, agent, subtask, result or error, ok)
+    if cancel_token is not None:
+        cancel_token.check()
     review = _review_delegation(task, results)
     if review.get("need_more") and review.get("follow_ups"):
         for follow_up in review["follow_ups"]:
+            if cancel_token is not None:
+                cancel_token.check()
             if not isinstance(follow_up, dict):
                 continue
             agent = follow_up.get("agent")

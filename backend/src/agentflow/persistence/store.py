@@ -416,6 +416,19 @@ def consume_pending_messages(task_id):
         return len(pending)
 
 
+def pending_messages(task_id):
+    """List queued messages not yet handed to the agent (editable/deletable)."""
+    return rows("SELECT id,body,mode,role FROM pending_messages WHERE task_id=? ORDER BY rowid", (task_id,))
+
+
+def update_pending_message(message_id, body):
+    run("UPDATE pending_messages SET body=? WHERE id=?", (body, message_id))
+
+
+def delete_pending_message(message_id):
+    run("DELETE FROM pending_messages WHERE id=?", (message_id,))
+
+
 def request_approval(task_id, tool, effect, arguments):
     """Create a pending tool-approval request and return its id."""
     approval_id = new_id()
