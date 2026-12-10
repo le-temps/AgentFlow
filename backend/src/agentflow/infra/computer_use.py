@@ -20,6 +20,7 @@ try:
     import win32con
     import win32clipboard
     import win32gui
+    import win32process
     from PIL import ImageGrab
     _WINDOWS = True
 except Exception:  # pragma: no cover - non-Windows fallback
@@ -327,6 +328,41 @@ def list_windows() -> list:
     return result
 
 
+def _force_foreground(hwnd: int) -> None:
+    """Bring a window to the foreground reliably despite Windows foreground lock.
+
+    Restores it if minimized, attaches this thread's input queue to the foreground
+    thread (so Windows treats us as having received input), then SetForegroundWindow
+    + BringWindowToTop, plus the ALT-key trick to simulate keyboard activity.
+    """
+    if win32gui.IsIconic(hwnd):
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    this_thread = win32api.GetCurrentThreadId()
+    foreground = win32gui.GetForegroundWindow()
+    fg_thread = win32process.GetWindowThreadProcessId(foreground)[0] if foreground else 0
+    attached = False
+    if fg_thread and fg_thread != this_thread:
+        try:
+            win32process.AttachThreadInput(this_thread, fg_thread, True)
+            attached = True
+        except Exception:
+            attached = False
+    try:
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        win32gui.SetForegroundWindow(hwnd)
+        win32gui.BringWindowToTop(hwnd)
+        # ALT trick: a brief key press makes the system see keyboard activity,
+        # which unblocks foreground switching from a background thread.
+        win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+    finally:
+        if attached:
+            try:
+                win32process.AttachThreadInput(this_thread, fg_thread, False)
+            except Exception:
+                pass
+
+
 def focus_window(title: str, raise_window: bool = True) -> dict:
     if not _WINDOWS:
         raise RuntimeError("Computer use is only available on Windows")
@@ -344,6 +380,10 @@ def focus_window(title: str, raise_window: bool = True) -> dict:
     if not match:
         raise ValueError(f"No visible window matches: {title}")
     if raise_window:
-        win32gui.ShowWindow(match, win32con.SW_RESTORE)
-        win32gui.SetForegroundWindow(match)
+        _force_foreground(match)
+        if win32gui.GetForegroundWindow() != match:
+            fg_title = win32gui.GetWindowText(win32gui.GetForegroundWindow())
+            raise RuntimeError(
+                f"Failed to focus window '{win32gui.GetWindowText(match)}' "
+                f"(foreground is '{fg_title}'). Please click the target window and retry.")
     return {"hwnd": match, "title": win32gui.GetWindowText(match)}
