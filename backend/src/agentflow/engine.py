@@ -238,6 +238,9 @@ def _work(task_id):
         if decision.route == "chat":
             _chat_turn(task_id, item)
             return
+        if decision.route == "delegate":
+            _delegate_turn(task_id, item)
+            return
         emit(task_id, "worker_dispatched", worker="knowledge", route=decision.route)
         search = lambda q: knowledge.search(q, clearance=item.get("access_level") or "public")
         item = _compact_for_turn(task_id, item)
@@ -511,6 +514,56 @@ def _agent_turn(task_id, item):
     store.run("INSERT INTO messages(id,task_id,role,body) VALUES(?,?,'assistant',?)",
               (store.new_id(), task_id, answer))
     emit(task_id, "completed", result=answer)
+
+
+def _render_delegation(result: dict) -> str:
+    """Format a decompose_and_delegate result into a readable answer."""
+    parts = []
+    for r in result.get("results", []):
+        agent = r.get("agent", "")
+        subtask = r.get("subtask", "")
+        if r.get("ok"):
+            parts.append(f"【{agent}】{subtask}\n{r.get('result', '')}")
+        else:
+            parts.append(f"【{agent}】{subtask}\n(失败) {r.get('error', '')}")
+    return "\n\n".join(parts) if parts else "委派未产生任何结果。"
+
+
+def _delegate_turn(task_id, item):
+    from agentflow.delegation import agents as delegation_agents
+    token = cancellation.CancellationToken()
+    with _lock:
+        _cancel_tokens[task_id] = token
+    text = ""
+    try:
+        emit(task_id, "agent_started", agent="delegator", input=item["goal"])
+        try:
+            result = delegation_agents.decompose_and_delegate(item["goal"], task_id)
+            text = _render_delegation(result)
+        except RuntimeError as exc:
+            text = f"委派未执行：{exc}"
+        emit(task_id, "agent_completed", agent="delegator", output=text)
+    except python_harness.TurnCancelled:
+        store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
+        emit(task_id, "paused", reason="cancelled")
+        return
+    except Exception as exc:
+        emit(task_id, "agent_error", agent="delegator", error=str(exc))
+        raise
+    finally:
+        with _lock:
+            if _cancel_tokens.get(task_id) is token:
+                _cancel_tokens.pop(task_id, None)
+    if store.one("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,))["cancel_requested"]:
+        store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
+        emit(task_id, "paused")
+        return
+    for offset in range(0, len(text), 100):
+        emit(task_id, "output_delta", text=text[offset:offset + 100])
+    store.run("UPDATE tasks SET status='completed',result=? WHERE id=?", (text, task_id))
+    store.run("INSERT INTO messages(id,task_id,role,body) VALUES(?,?,'assistant',?)",
+              (store.new_id(), task_id, text))
+    emit(task_id, "completed", result=text)
 
 
 def _personal_tools(task_id, clearance, pre_approved=None):

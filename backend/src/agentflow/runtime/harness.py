@@ -23,6 +23,8 @@ def decide(mode: str, messages: list[dict] | None = None, model_call=None) -> De
         return Decision("knowledge", "用户选择资料任务")
     if mode == "agent":
         return Decision("agent", "用户选择个人 Agent")
+    if mode == "delegate":
+        return Decision("delegate", "用户选择委派给外部智能体")
     if mode != "auto":
         raise ValueError(f"Unsupported mode: {mode}")
     # auto: the personal agent handles everything, including delegating to the

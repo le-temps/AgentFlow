@@ -46,7 +46,7 @@ export default function DesktopApp() {
   const [inspector, setInspector] = useState<Inspector>('plan')
   const [conversationTab, setConversationTab] = useState<'conversation' | 'trace'>('conversation')
   const [inspectorOpen, setInspectorOpen] = useState(false)
-  const [mode, setMode] = useState<'auto' | 'agent' | 'chat' | 'task'>('auto')
+  const [mode, setMode] = useState<'auto' | 'agent' | 'chat' | 'task' | 'delegate'>('auto')
   const [viewport, setViewport] = useState(() => window.innerWidth)
   const [tasks, setTasks] = useState<TaskSummary[]>([])
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
@@ -461,7 +461,7 @@ export default function DesktopApp() {
                   <button type="button" className="af-composer-permission" onClick={() => void chooseCommand('permission')}><Shield size={16} />{permissionText[task?.permission_mode || permissionMode]}<ChevronDown size={14} /></button>
                 </div>
                 <div className="af-composer-trailing">
-                  <label className="af-composer-select af-composer-mode"><select aria-label="对话模式" value={mode} onChange={e => setMode(e.target.value as 'auto' | 'agent' | 'chat' | 'task')}><option value="auto">自动判断</option><option value="agent">个人 Agent</option><option value="chat">直接对话</option><option value="task">资料任务</option></select><ChevronDown size={14} /></label>
+                  <label className="af-composer-select af-composer-mode"><select aria-label="对话模式" value={mode} onChange={e => setMode(e.target.value as 'auto' | 'agent' | 'chat' | 'task' | 'delegate')}><option value="auto">自动判断</option><option value="agent">个人 Agent</option><option value="chat">直接对话</option><option value="task">资料任务</option><option value="delegate">委派智能体</option></select><ChevronDown size={14} /></label>
                   <button className="af-send" title="发送" aria-label="发送" disabled={busy || openingConversation || commandOpen || !(task ? followUp.trim() : goal.trim()) || (task ? ['running', 'queued', 'waiting_approval'].includes(task.status) : false)} onClick={() => void (task ? submitFollowUp() : submitTask())}><ArrowUp size={22} /></button>
                 </div>
               </div>
