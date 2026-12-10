@@ -201,11 +201,39 @@ def _pdf_markdown_parts(content: bytes) -> list[tuple[str, str]] | None:
     return parts or None
 
 
+def _fitz_markdown_parts(content: bytes) -> list[tuple[str, str]] | None:
+    """Fast structure extraction for digital (text-layer) PDFs via PyMuPDF.
+
+    Uses font-size heuristics to emit ``#`` headings and ``|`` tables in
+    milliseconds per page. Returns ``None`` for scanned PDFs (no text layer)
+    or when PyMuPDF is unavailable, so callers can fall back to the layout model.
+    """
+    try:
+        import pymupdf4llm
+    except ImportError:
+        return None
+    with tempfile.TemporaryDirectory() as directory:
+        pdf_path = Path(directory) / "doc.pdf"
+        pdf_path.write_bytes(content)
+        try:
+            md = pymupdf4llm.to_markdown(str(pdf_path), write_images=False)
+        except Exception:
+            return None
+    if not md or not md.strip():
+        return None
+    return [("markdown", md.strip())]
+
+
 def parse(name: str, content: bytes):
     suffix = Path(name).suffix.lower()
     if suffix == ".pdf":
-        # Prefer the layout-structure model: it produces markdown (headings,
-        # tables) directly. Falls back to native text + OCR when unavailable.
+        # Tiered structure extraction, fastest first:
+        #   1. PyMuPDF font-size heuristic (digital PDFs, ms/page)
+        #   2. PP-StructureV3 layout model (scanned/complex, s/page)
+        #   3. native text + PaddleOCR (last resort)
+        parts = _fitz_markdown_parts(content)
+        if parts:
+            return parts
         parts = _pdf_markdown_parts(content)
         if parts:
             return parts

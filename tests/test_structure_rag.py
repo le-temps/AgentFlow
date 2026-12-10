@@ -132,11 +132,27 @@ class TestLayoutStructure(unittest.TestCase):
             "这是一段超过三十个字符的原生文本内容，用来触发原生提取路径而不是 OCR 分支。")
         fake_reader = MagicMock()
         fake_reader.pages = [fake_page]
-        with patch.object(knowledge, "_pdf_markdown_parts", return_value=None), \
+        with patch.object(knowledge, "_fitz_markdown_parts", return_value=None), \
+                patch.object(knowledge, "_pdf_markdown_parts", return_value=None), \
                 patch.object(knowledge, "PdfReader", return_value=fake_reader):
             parts = knowledge.parse("a.pdf", b"%PDF")
         self.assertEqual(parts[0][0], "page 1")
         self.assertIn("原生文本", parts[0][1])
+
+    def test_fitz_markdown_parts(self):
+        fake_pymupdf4llm = MagicMock()
+        fake_pymupdf4llm.to_markdown.return_value = "# 标题\n正文。"
+        with patch.dict("sys.modules", {"pymupdf4llm": fake_pymupdf4llm}):
+            parts = knowledge._fitz_markdown_parts(b"%PDF-1.4 fake")
+        self.assertEqual(parts, [("markdown", "# 标题\n正文。")])
+
+    def test_parse_pdf_prefers_fitz_over_structure_model(self):
+        with patch.object(knowledge, "_fitz_markdown_parts",
+                          return_value=[("markdown", "# 标题\n正文。")]), \
+                patch.object(knowledge, "_pdf_markdown_parts") as structure:
+            self.assertEqual(knowledge.parse("a.pdf", b"x"),
+                             [("markdown", "# 标题\n正文。")])
+        structure.assert_not_called()
 
 
 if __name__ == "__main__":

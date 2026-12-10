@@ -79,8 +79,9 @@ def _heading_state(stack: list[tuple[int, str]]) -> tuple[str, int, tuple[str, .
 
 
 def _heading_title(line: str) -> str:
-    """Strip the markdown ``#`` prefix and trailing label punctuation from a title."""
-    return _ATX_HEADING.sub("", line.strip()).strip().rstrip("：: ")
+    """Strip the markdown ``#`` prefix and formatting from a title."""
+    title = _ATX_HEADING.sub("", line.strip()).strip()
+    return title.strip("*`").strip().rstrip("：: ")
 
 
 def chunk_text(text: str, location: str = "", max_chars: int = 500,
