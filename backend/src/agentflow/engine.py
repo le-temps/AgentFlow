@@ -339,7 +339,8 @@ def _work(task_id):
         try:
             if unique:
                 writer_prompt = ("根据证据完成目标。要求：\n"
-                                 "1. 每个事实性结论之后，紧跟其证据引用 [文件名, 位置]，并尽量引用原文关键句。\n"
+                                 "1. 每个事实性结论之后，紧跟其证据引用 [文件名, 位置]；"
+                                 "不要粘贴原文或大段引用，只给这个引用链接，让用户点开查看原文。\n"
                                  "2. 不得编造引用；若某个说法没有证据支撑，明确写「（未在资料中找到依据）」。\n"
                                  "3. 若多条证据对同一问题结论矛盾，并列呈现并明确指出冲突"
                                  "（如「注：A 文档说…，B 文档说…」），不要擅自选一个。\n"
@@ -367,7 +368,8 @@ def _work(task_id):
                          '"follow_up_query" (string, empty unless more evidence is needed). '
                          "Checks: (1) every citation must genuinely support the claim it is attached to "
                          "(reject decorative citations); (2) conflicting evidence must be surfaced, not "
-                         "silently resolved; (3) unsupported claims must be revised or marked as uncertainty.\n"
+                         "silently resolved; (3) unsupported claims must be revised or marked as uncertainty; "
+                         "(4) the draft must cite [filename, location] links instead of pasting large source excerpts.\n"
                          f'Goal: {item["goal"]}\nEvidence:\n{context}\nDraft:\n{draft}',
                          cancel_token=token, json_mode=True).output
             verdict = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
