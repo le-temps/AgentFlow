@@ -181,7 +181,12 @@ export default function DesktopApp() {
   }, [task?.messages])
   const renderedTurns = messageRows.filter(message => message.role === 'user').length
   const latestTurn = trace.reduce((last, event, i) => event.kind === 'turn_started' ? i : last, -1)
-  const liveDraft = trace.slice(latestTurn + 1).filter(e => e.kind === 'draft_delta').map(e => String(e.data.text || '')).join('')
+  const liveDraft = (() => {
+    const deltas = trace.slice(latestTurn + 1)
+    const final = deltas.filter(e => e.kind === 'output_delta').map(e => String(e.data.text || '')).join('')
+    if (final) return final
+    return deltas.filter(e => e.kind === 'draft_delta').map(e => String(e.data.text || '')).join('')
+  })()
   const sources = Array.from(new Map(trace.filter(e => e.kind === 'agent_completed' && e.data.agent === 'researcher')
     .flatMap(e => Array.isArray(e.data.sources) ? e.data.sources as Record<string, unknown>[] : [])
     .map(source => [`${source.document_id}:${source.location}`, source])).values())
