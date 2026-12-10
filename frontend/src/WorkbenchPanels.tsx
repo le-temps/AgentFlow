@@ -268,17 +268,24 @@ export function AgentMemoryPanel() {
 type ExternalAgent = { name: string; label: string; kind: string; description: string;
   data_dir: string; found: boolean; reachable: boolean; enabled: boolean; window_title: string | null }
 
+type Delegation = { agent: string; title: string; summary: string; status: string; happened_at: string }
+
 
 export function AgentsPanel() {
   const [agents, setAgents] = useState<ExternalAgent[]>([])
+  const [delegations, setDelegations] = useState<Delegation[]>([])
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
 
   async function refresh() {
     setError('')
     try {
-      const res = await api<{ agents: ExternalAgent[] }>('/agents')
-      setAgents(res.agents)
+      const [live, recent] = await Promise.all([
+        api<{ agents: ExternalAgent[] }>('/agents'),
+        api<{ delegations: Delegation[] }>('/delegations'),
+      ])
+      setAgents(live.agents)
+      setDelegations(recent.delegations)
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
 
@@ -297,7 +304,7 @@ export function AgentsPanel() {
   return (
     <div className="af-panel-page af-plugin-page">
       <header>
-        <div><h1>智能体</h1><p>勾选启用可委派的外部智能体；只有启用的才会被「拆分任务」路由到。</p></div>
+        <div><h1>智能体</h1><p>勾选启用可委派的外部智能体；「委派智能体」模式会按启用数量拆分任务、逐一分发并记录到本地记忆。</p></div>
         <div className="af-panel-actions">
           <button className="af-plugin-refresh" onClick={() => void refresh()}><RefreshCw size={17} /> 刷新</button>
         </div>
@@ -320,6 +327,20 @@ export function AgentsPanel() {
           </div>
         ))}
         {agents.length === 0 && !error && <p className="af-panel-empty">正在加载智能体…</p>}
+      </div>
+      <div className="af-panel-card">
+        <h2>最近委派</h2>
+        {delegations.map((d, i) => (
+          <div className="af-plugin-row" key={i}>
+            <div className="af-plugin-icon"><Bot size={16} /></div>
+            <div className="af-plugin-copy">
+              <strong>{d.agent} <span>{d.status === 'completed' ? '✓ 完成' : '✗ 失败'}</span></strong>
+              <p title={d.title}>{d.title}</p>
+              <small>{d.happened_at ? new Date(d.happened_at).toLocaleString('zh-CN', { hour12: false }) : ''}</small>
+            </div>
+          </div>
+        ))}
+        {delegations.length === 0 && <p className="af-panel-empty">还没有委派记录。</p>}
       </div>
     </div>
   )

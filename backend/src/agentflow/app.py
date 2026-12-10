@@ -451,6 +451,12 @@ def external_agents_list():
     return {"agents": agent_registry.list_agents()}
 
 
+@app.get("/api/delegations")
+def delegation_history(limit: int = 20):
+    from agentflow.delegation import agents as agent_registry
+    return {"delegations": agent_registry.list_delegations(limit)}
+
+
 @app.put("/api/agents/enabled")
 def set_enabled_agents(data: dict):
     from agentflow.delegation import agents as agent_registry

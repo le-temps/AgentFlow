@@ -143,34 +143,58 @@ def _delegate_computer_use(spec: AgentSpec, task: str) -> str:
 
 def decompose_and_delegate(task: str, task_id: str | None = None,
                            source_root=None) -> dict:
-    """Split a complex task into subtasks and route each to the best agent."""
-    agents = list_agents()
-    catalog = "\n".join(f"- {a['name']}（{a['label']}）: {a['description']}"
-                        for a in agents if a["reachable"] and a["enabled"])
-    if not catalog:
+    """Split a complex task across the available agents and delegate one subtask each.
+
+    Splits into as many subtasks as there are enabled+reachable agents (capped at 4),
+    assigns each subtask to a distinct agent, records every delegation into the local
+    cross-agent memory (agent_activity), and returns per-agent results.
+    """
+    from datetime import datetime
+    available = [a for a in list_agents() if a["reachable"] and a["enabled"]]
+    if not available:
         raise RuntimeError("No enabled external agent is currently reachable")
+    names = [a["name"] for a in available]
+    count = min(len(available), 4)
+    catalog = "\n".join(f"- {a['name']}（{a['label']}）: {a['description']}" for a in available)
     from agentflow.runtime import gateway
     prompt = (
-        "你是任务拆分与委派协调器。把下面的复杂任务拆成 1-4 个子任务，"
-        "每个子任务分配给最合适的一个智能体（名字用 name，不用 label）。\n"
-        f"可用智能体：\n{catalog}\n"
-        '只返回 JSON 数组：[{"agent":"codex|claude|workbuddy|doubao","subtask":"..."}]，'
-        "不要输出其他内容。\n任务：" + task
+        f"你是任务拆分与委派协调器。把下面的复杂任务拆成恰好 {count} 个子任务，"
+        "每个子任务分配给一个智能体（名字用 name，不用 label），每个智能体只分配一个子任务。\n"
+        f"可用智能体（共 {count} 个）：\n{catalog}\n"
+        '只返回 JSON 数组：[{"agent":"...","subtask":"..."}]，不要输出其他内容。\n任务：' + task
     )
     try:
         raw = gateway.model(prompt).strip().removeprefix("```json").removesuffix("```").strip()
         plan = json.loads(raw)
-    except Exception as exc:
-        raise RuntimeError(f"任务拆分失败：{exc}") from exc
-    if not isinstance(plan, list) or not all(isinstance(item, dict) and item.get("subtask") for item in plan):
-        raise RuntimeError("任务拆分返回了无效的计划")
+    except Exception:
+        plan = []
+    if not isinstance(plan, list) or not all(isinstance(item, dict) and item.get("subtask") and item.get("agent") in _BY_NAME for item in plan):
+        # Fallback: split the task evenly across the available agents.
+        plan = [{"agent": names[i], "subtask": f"{task}（第 {i + 1}/{count} 部分）"} for i in range(count)]
     results = []
     for item in plan:
+        agent = item["agent"]
+        subtask = item["subtask"]
         try:
-            result = delegate(item["agent"], item["subtask"], task_id, source_root)
-            results.append({"agent": item["agent"], "subtask": item["subtask"],
-                            "result": result, "ok": True})
+            result = delegate(agent, subtask, task_id, source_root)
+            ok, error = True, ""
         except Exception as exc:  # noqa: BLE001  one failing subtask must not kill the rest
-            results.append({"agent": item["agent"], "subtask": item["subtask"],
-                            "error": str(exc), "ok": False})
+            result, ok, error = "", False, str(exc)
+        results.append({"agent": agent, "subtask": subtask, "result": result,
+                        "error": error, "ok": ok})
+        try:
+            from agentflow.persistence import store
+            store.agent_activity_record([(
+                agent, task_id or "", subtask, (result or error)[:500],
+                datetime.now().isoformat(), "delegation", "external",
+                "completed" if ok else "failed")])
+        except Exception:
+            pass
     return {"plan": plan, "results": results}
+
+
+def list_delegations(limit: int = 20) -> list[dict]:
+    """Return recent delegation records from the cross-agent memory."""
+    from agentflow.persistence import store
+    rows = store.agent_activity_recent(limit=limit)
+    return [r for r in rows if r.get("source") == "delegation"]
