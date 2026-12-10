@@ -19,9 +19,9 @@ set "PYTHONPATH=%~dp0backend\src"
 echo [1/3] Building frontend...
 pushd frontend
 call %NODE_CMD% node_modules\typescript\bin\tsc --noEmit
-if errorlevel 1 ( popd & echo [FAIL] Frontend typecheck failed & pause & exit /b 1 )
+if errorlevel 1 goto fail_frontend
 call %NODE_CMD% node_modules\vite\bin\vite.js build
-if errorlevel 1 ( popd & echo [FAIL] Frontend build failed & pause & exit /b 1 )
+if errorlevel 1 goto fail_frontend
 popd
 
 echo [2/3] Starting Feishu bot...
@@ -32,4 +32,13 @@ pushd desktop
 call %NODE_CMD% launch.cjs
 popd
 
+goto end
+
+:fail_frontend
+popd
+echo Frontend build failed. Check the error above.
+pause
+exit /b 1
+
+:end
 endlocal
