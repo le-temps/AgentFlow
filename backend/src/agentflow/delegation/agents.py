@@ -187,14 +187,15 @@ def _delegate_via_cua(spec: AgentSpec, task: str,
         _cua_call("hotkey", {"pid": pid, "window_id": window_id, "keys": ["ctrl", "v"]})
         _cua_call("press_key", {"pid": pid, "window_id": window_id, "key": "return"})
         time.sleep(5)
-        # Read the reply: desktop screenshot -> OCR.
-        shot = _cua_call("get_desktop_state", {"screenshot_out_file": _cua_screenshot_path()})
-        text = shot.get("text", "")
-        match = re.search(r"([A-Z]:[^\s]+\.png)", text)
-        reply = ""
-        if match:
-            from agentflow.infra import computer_use
-            reply = computer_use.ocr_text(match.group(1))
+        # Read the reply: capture the target window's screenshot and OCR it.
+        from agentflow.infra import computer_use
+        shot_path = _cua_screenshot_path()
+        try:
+            _cua_call("get_window_state", {"pid": pid, "window_id": window_id,
+                                           "screenshot_out_file": shot_path, "include_screenshot": True})
+            reply = computer_use.ocr_text(shot_path)
+        except Exception:
+            reply = ""
         turns.append(AgentTurn("user", message))
         turns.append(AgentTurn("assistant", reply or "(未识别到回复)"))
     final = turns[-1].text if turns else ""
