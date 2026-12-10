@@ -178,6 +178,26 @@ def read_window_text(title: str) -> str:
     return "\n".join(unique)
 
 
+def send_to_window(title: str, text: str) -> dict:
+    """Focus a window, type text, and submit it (multi-round send primitive)."""
+    focus_window(title)
+    type_text(text)
+    return press_key("enter")
+
+
+def read_window_reply(title: str, wait_seconds: int = 5) -> str:
+    """Wait briefly, capture the window, and read its reply text (UIA + OCR fallback)."""
+    time.sleep(wait_seconds)
+    shot = screenshot_window(title)
+    try:
+        reply = read_window_text(title)
+        if len(reply.strip()) <= len(title):  # UIA only saw the title -> OCR
+            reply = ocr_text(shot["path"])
+    except Exception:
+        reply = ocr_text(shot["path"])
+    return reply
+
+
 def cursor_position() -> dict:
     if not _WINDOWS:
         raise RuntimeError("Computer use is only available on Windows")

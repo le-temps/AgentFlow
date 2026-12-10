@@ -55,6 +55,24 @@ class AgentRegistryTest(unittest.TestCase):
         # reset for other tests
         agents.set_enabled(["codex", "claude", "workbuddy", "doubao"])
 
+    def test_dialogue_rejects_cli_agent(self):
+        with self.assertRaises(ValueError):
+            agents.dialogue("codex", ["hello"])
+
+    def test_dialogue_requires_messages(self):
+        with self.assertRaises(ValueError):
+            agents.dialogue("doubao", [])
+
+    def test_delegation_result_dict(self):
+        turn = agents.AgentTurn("user", "hi")
+        result = agents.DelegationResult("doubao", "sub", "answer", True, turns=[turn])
+        self.assertEqual(result.as_dict()["agent"], "doubao")
+        self.assertEqual(result.as_dict()["turns"][0]["role"], "user")
+
+    def test_read_agent_memory(self):
+        brief = agents.read_agent_memory("codex", limit=1)
+        self.assertIsInstance(brief, str)
+
 
 if __name__ == "__main__":
     unittest.main()

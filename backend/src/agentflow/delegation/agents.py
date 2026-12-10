@@ -9,7 +9,30 @@ AgentFlow both knows what each agent can do and can dispatch work to it.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class AgentTurn:
+    """One message in a multi-round dialogue (A2A-style task/result semantics)."""
+    role: str   # "user" | "assistant"
+    text: str
+
+
+@dataclass
+class DelegationResult:
+    """Structured result of one delegated subtask, including the dialogue (mutable for follow-ups)."""
+    agent: str
+    subtask: str
+    result: str
+    ok: bool
+    error: str = ""
+    turns: list[AgentTurn] = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        return {"agent": self.agent, "subtask": self.subtask, "result": self.result,
+                "ok": self.ok, "error": self.error,
+                "turns": [{"role": t.role, "text": t.text} for t in self.turns]}
 
 
 @dataclass(frozen=True)
@@ -118,27 +141,127 @@ def delegate(agent: str, task: str, task_id: str | None = None,
     return _delegate_computer_use(spec, task)
 
 
-def _delegate_computer_use(spec: AgentSpec, task: str) -> str:
-    """Drive a desktop agent via computer-use: focus window, type task, read the reply."""
+def _delegate_computer_use(spec: AgentSpec, task: str,
+                           follow_ups: list[str] | None = None) -> tuple[str, list[AgentTurn]]:
+    """Drive a desktop agent via computer-use: send task (+follow-ups), read each reply."""
     from agentflow.infra import computer_use
     if not computer_use.enabled():
         raise RuntimeError("Computer use is only available on Windows")
-    computer_use.focus_window(spec.window_title)
-    computer_use.type_text(task)
-    computer_use.press_key("enter")
-    import time
-    time.sleep(5)  # give the agent time to start replying
-    shot = computer_use.screenshot_window(spec.window_title)
+    turns: list[AgentTurn] = []
+    for message in [task] + list(follow_ups or []):
+        computer_use.send_to_window(spec.window_title, message)
+        reply = computer_use.read_window_reply(spec.window_title)
+        turns.append(AgentTurn("user", message))
+        turns.append(AgentTurn("assistant", reply))
+    final = turns[-1].text if turns else ""
+    return f"{spec.label} 回复：\n{final}", turns
+
+
+def dialogue(agent: str, messages: list[str]) -> list[AgentTurn]:
+    """Multi-round dialogue with a GUI agent (doubao/workbuddy): send each message, read each reply."""
+    spec = _BY_NAME.get(agent)
+    if spec is None:
+        raise ValueError(f"Unknown agent: {agent}")
+    if spec.kind != "computer_use":
+        raise ValueError(f"Agent {agent} is not a computer-use (GUI) agent")
+    if not messages:
+        raise ValueError("dialogue requires at least one message")
+    _, turns = _delegate_computer_use(spec, messages[0], messages[1:])
+    return turns
+
+
+def read_agent_memory(agent: str, limit: int = 5) -> str:
+    """Read an agent's recent sessions from its local dir (CC Switch style) into a brief."""
+    from agentflow.memory import agent_locations
+    loc = agent_locations.discover().get(agent)
+    if loc is None or not loc.found:
+        return ""
+    data_dir = loc.data_dir
+    lines: list[str] = []
+    for name in ("history.jsonl", "session_index.jsonl"):
+        path = data_dir / name
+        if path.is_file():
+            try:
+                for line in path.read_text(encoding="utf-8", errors="ignore").splitlines()[-limit:]:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                        lines.append(str(obj.get("title") or obj.get("summary")
+                                         or obj.get("text") or line[:200]))
+                    except Exception:
+                        lines.append(line[:200])
+            except Exception:
+                pass
+            break
+    memory_dir = data_dir / "memory"
+    if memory_dir.is_dir():
+        for f in sorted(memory_dir.iterdir())[-limit:]:
+            if f.is_file():
+                try:
+                    lines.append(f.read_text(encoding="utf-8", errors="ignore")[:200])
+                except Exception:
+                    pass
+    if not lines:
+        return ""
+    return f"{loc.label} 最近记忆：\n" + "\n".join(lines[-limit:])
+
+
+def _record_delegation(task_id: str | None, agent: str, subtask: str, text: str, ok: bool) -> None:
+    from datetime import datetime
     try:
-        reply = computer_use.read_window_text(spec.window_title)
-        source = "UIA"
-        if len(reply.strip()) <= len(spec.label):  # UIA only saw the title -> OCR fallback
-            reply = computer_use.ocr_text(shot["path"])
-            source = "OCR"
+        from agentflow.persistence import store
+        store.agent_activity_record([(
+            agent, task_id or "", subtask, text[:500],
+            datetime.now().isoformat(), "delegation", "external",
+            "completed" if ok else "failed")])
     except Exception:
-        reply = computer_use.ocr_text(shot["path"])
-        source = "OCR"
-    return f"{spec.label} 回复（{source} 识别）：\n{reply}\n\n窗口截图：{shot['path']}"
+        pass
+
+
+def _review_delegation(task: str, results: list[DelegationResult]) -> dict:
+    """Judge whether the merged results are sufficient; return follow-up questions per agent."""
+    from agentflow.runtime import gateway
+    summary = "\n".join(f"- {r.agent}: {(r.result or r.error)[:200]}" for r in results)
+    prompt = (
+        "你是委派协调器的评审员。评估各智能体对总目标的完成情况。"
+        "如果所有结果合起来已足够回答总目标，返回 {\"need_more\": false}。"
+        "如果某个智能体的结果缺失/不完整/跑偏，返回需要追问的清单：\n"
+        f"总目标：{task}\n各智能体结果：\n{summary}\n"
+        '只返回 JSON：{"need_more": true, "follow_ups": [{"agent":"...","question":"..."}]} '
+        '或 {"need_more": false}，不要输出其他内容。'
+    )
+    try:
+        raw = gateway.model(prompt).strip().removeprefix("```json").removesuffix("```").strip()
+        review = json.loads(raw)
+        return review if isinstance(review, dict) else {"need_more": False}
+    except Exception:
+        return {"need_more": False}
+
+
+def _apply_follow_up(results: list[DelegationResult], agent: str, question: str,
+                     task_id: str | None) -> None:
+    """Send a follow-up to an agent (multi-round) and append the reply to its result."""
+    spec = _BY_NAME[agent]
+    for r in results:
+        if r.agent != agent:
+            continue
+        try:
+            if spec.kind == "computer_use":
+                _, turns = _delegate_computer_use(spec, question)
+                reply = turns[-1].text if turns else ""
+                r.turns.extend(turns)
+            else:
+                reply = delegate(agent, f"追问：{question}", task_id)
+            r.result += f"\n\n追问「{question}」的回复：\n{reply}"
+            r.ok = True
+            r.error = ""
+            _record_delegation(task_id, agent, f"追问：{question}", reply, True)
+        except Exception as exc:
+            r.ok = False
+            r.error = str(exc)
+        break
 
 
 def decompose_and_delegate(task: str, task_id: str | None = None,
@@ -146,21 +269,25 @@ def decompose_and_delegate(task: str, task_id: str | None = None,
     """Split a complex task across the available agents and delegate one subtask each.
 
     Splits into as many subtasks as there are enabled+reachable agents (capped at 4),
-    assigns each subtask to a distinct agent, records every delegation into the local
-    cross-agent memory (agent_activity), and returns per-agent results.
+    injects each agent's recent memory into the routing context, records every
+    delegation into the local cross-agent memory, then runs a reviewer feedback loop
+    that re-asks agents (multi-round) when the merged result is insufficient.
     """
-    from datetime import datetime
     available = [a for a in list_agents() if a["reachable"] and a["enabled"]]
     if not available:
         raise RuntimeError("No enabled external agent is currently reachable")
     names = [a["name"] for a in available]
     count = min(len(available), 4)
-    catalog = "\n".join(f"- {a['name']}（{a['label']}）: {a['description']}" for a in available)
+    catalog = "\n".join(
+        f"- {a['name']}（{a['label']}）: {a['description']}"
+        + (f"\n  {read_agent_memory(a['name'])[:200]}" if read_agent_memory(a['name']) else "")
+        for a in available
+    )
     from agentflow.runtime import gateway
     prompt = (
         f"你是任务拆分与委派协调器。把下面的复杂任务拆成恰好 {count} 个子任务，"
         "每个子任务分配给一个智能体（名字用 name，不用 label），每个智能体只分配一个子任务。\n"
-        f"可用智能体（共 {count} 个）：\n{catalog}\n"
+        f"可用智能体（共 {count} 个，含各自最近记忆）：\n{catalog}\n"
         '只返回 JSON 数组：[{"agent":"...","subtask":"..."}]，不要输出其他内容。\n任务：' + task
     )
     try:
@@ -168,29 +295,34 @@ def decompose_and_delegate(task: str, task_id: str | None = None,
         plan = json.loads(raw)
     except Exception:
         plan = []
-    if not isinstance(plan, list) or not all(isinstance(item, dict) and item.get("subtask") and item.get("agent") in _BY_NAME for item in plan):
-        # Fallback: split the task evenly across the available agents.
+    if not isinstance(plan, list) or not all(
+            isinstance(item, dict) and item.get("subtask") and item.get("agent") in _BY_NAME for item in plan):
         plan = [{"agent": names[i], "subtask": f"{task}（第 {i + 1}/{count} 部分）"} for i in range(count)]
-    results = []
+    results: list[DelegationResult] = []
     for item in plan:
-        agent = item["agent"]
-        subtask = item["subtask"]
+        agent, subtask = item["agent"], item["subtask"]
+        turns: list[AgentTurn] = []
         try:
-            result = delegate(agent, subtask, task_id, source_root)
-            ok, error = True, ""
+            spec = _BY_NAME[agent]
+            if spec.kind == "computer_use":
+                result, turns = _delegate_computer_use(spec, subtask)
+                ok, error = True, ""
+            else:
+                result, ok, error = delegate(agent, subtask, task_id, source_root), True, ""
         except Exception as exc:  # noqa: BLE001  one failing subtask must not kill the rest
             result, ok, error = "", False, str(exc)
-        results.append({"agent": agent, "subtask": subtask, "result": result,
-                        "error": error, "ok": ok})
-        try:
-            from agentflow.persistence import store
-            store.agent_activity_record([(
-                agent, task_id or "", subtask, (result or error)[:500],
-                datetime.now().isoformat(), "delegation", "external",
-                "completed" if ok else "failed")])
-        except Exception:
-            pass
-    return {"plan": plan, "results": results}
+        results.append(DelegationResult(agent, subtask, result, ok, error, turns))
+        _record_delegation(task_id, agent, subtask, result or error, ok)
+    review = _review_delegation(task, results)
+    if review.get("need_more") and review.get("follow_ups"):
+        for follow_up in review["follow_ups"]:
+            if not isinstance(follow_up, dict):
+                continue
+            agent = follow_up.get("agent")
+            question = follow_up.get("question")
+            if agent in _BY_NAME and question:
+                _apply_follow_up(results, agent, str(question), task_id)
+    return {"plan": plan, "results": [r.as_dict() for r in results]}
 
 
 def list_delegations(limit: int = 20) -> list[dict]:

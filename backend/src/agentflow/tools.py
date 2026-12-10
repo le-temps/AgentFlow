@@ -221,6 +221,10 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
     def decompose_task(args):
         return agents.decompose_and_delegate(args["task"], task_id)
 
+    def dialogue_external(args):
+        return [{"role": t.role, "text": t.text}
+                for t in agents.dialogue(args["agent"], args["messages"])]
+
     registry.register(python_harness.Tool(
         "list_external_agents", "List external agents (豆包/WorkBuddy/Codex/Claude) with their "
         "capabilities, local data dirs and current reachability",
@@ -233,6 +237,12 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
             "agent": {"type": "string", "description": "codex|claude|workbuddy|doubao"},
             "task": {"type": "string"}},
          "required": ["agent", "task"], "additionalProperties": False}, delegate_external))
+    registry.register(python_harness.Tool(
+        "dialogue_external", "多轮对话（豆包/WorkBuddy）：依次向 GUI 智能体发送多条消息并读取每次回复",
+        {"type": "object", "properties": {
+            "agent": {"type": "string", "description": "doubao|workbuddy"},
+            "messages": {"type": "array", "items": {"type": "string"}}},
+         "required": ["agent", "messages"], "additionalProperties": False}, dialogue_external))
     registry.register(python_harness.Tool(
         "decompose_and_delegate", "Split a complex task into subtasks and route each to the "
         "most suitable external agent",
