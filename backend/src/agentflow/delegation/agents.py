@@ -97,7 +97,7 @@ def delegate(agent: str, task: str, task_id: str | None = None,
 
 
 def _delegate_computer_use(spec: AgentSpec, task: str) -> str:
-    """Drive a desktop agent via computer-use: focus window, type task, submit."""
+    """Drive a desktop agent via computer-use: focus window, type task, read the reply."""
     from agentflow.infra import computer_use
     if not computer_use.enabled():
         raise RuntimeError("Computer use is only available on Windows")
@@ -105,10 +105,10 @@ def _delegate_computer_use(spec: AgentSpec, task: str) -> str:
     computer_use.type_text(task)
     computer_use.press_key("enter")
     import time
-    time.sleep(3)
-    shot = computer_use.screenshot()
-    return (f"任务已通过 computer-use 输入到 {spec.label} 窗口并提交。"
-            f"窗口截图：{shot['path']}（请通过截图/视觉确认结果，或再次截屏读取回复）。")
+    time.sleep(5)  # give the agent time to start replying
+    shot = computer_use.screenshot_window(spec.window_title)
+    reply = computer_use.ocr_text(shot["path"])
+    return f"{spec.label} 回复（OCR 识别）：\n{reply}\n\n窗口截图：{shot['path']}"
 
 
 def decompose_and_delegate(task: str, task_id: str | None = None,

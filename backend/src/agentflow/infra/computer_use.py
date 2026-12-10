@@ -69,6 +69,41 @@ def screenshot() -> dict:
             "size_bytes": path.stat().st_size}
 
 
+def screenshot_window(title: str) -> dict:
+    """Focus a window by title and capture only its region."""
+    info = focus_window(title)
+    rect = win32gui.GetWindowRect(info["hwnd"])
+    img = ImageGrab.grab(bbox=rect)
+    _screenshot_dir().mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    path = _screenshot_dir() / f"window-{stamp}.png"
+    img.save(path, "PNG")
+    return {"path": str(path), "hwnd": info["hwnd"], "rect": list(rect),
+            "width": img.width, "height": img.height}
+
+
+def ocr_text(image_path: str) -> str:
+    """OCR an image with PaddleOCR (best-effort), returning the recognized text."""
+    import json
+    import tempfile
+    try:
+        from agentflow.retrieval import knowledge
+        pipeline = knowledge._ocr_pipeline()
+    except Exception as exc:
+        return f"(OCR 不可用: {exc})"
+    lines = []
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = Path(directory) / "result.json"
+            for result in pipeline.predict(image_path):
+                result.save_to_json(str(result_path))
+                payload = json.loads(result_path.read_text(encoding="utf-8"))
+                lines.extend(payload.get("res", payload).get("rec_texts", []))
+    except Exception as exc:
+        return f"(OCR 失败: {exc})"
+    return "\n".join(line for line in lines if line.strip())
+
+
 def cursor_position() -> dict:
     if not _WINDOWS:
         raise RuntimeError("Computer use is only available on Windows")
