@@ -49,7 +49,7 @@ function highlightBody(body: string, excerpt: string) {
 
 function renderAnswer(text: string, onCitation: (name: string, location: string) => void) {
   const parts: React.ReactNode[] = []
-  const re = /\[([^,\]\n]+),\s*([^\]\n]+)\]/g
+  const re = /\[([^,\]\n]+),\s*([^\]\n]*(?:char|page|paragraph|text|markdown|第|页|行)[^\]\n]*)\]/g
   let last = 0
   let key = 0
   for (const match of text.matchAll(re)) {

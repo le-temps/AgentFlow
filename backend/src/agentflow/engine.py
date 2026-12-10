@@ -79,11 +79,22 @@ def source_excerpts(hits):
 
 
 def citation_refs(text):
-    return {(name.strip(), location.strip()) for name, location in
-            re.findall(r"\[([^,\]\n]+),\s*([^\]\n]+)\]", text)}
+    """Extract AgentFlow citations `[document, location]`, ignoring bibliography refs.
+
+    A location must carry a segment marker (char/page/paragraph/text/markdown/第/页/行);
+    plain numeric references like ``[33]`` or ``[59, 39]`` from a paper's bibliography
+    are not AgentFlow citations and must not trigger citation rejection.
+    """
+    refs = set()
+    for name, location in re.findall(r"\[([^,\]\n]+),\s*([^\]\n]+)\]", text):
+        name, location = name.strip(), location.strip()
+        if _LOCATION_MARK.search(location):
+            refs.add((name, location))
+    return refs
 
 
 _LOCATION_CHAR = re.compile(r"char\s*(\d+)", re.IGNORECASE)
+_LOCATION_MARK = re.compile(r"char|page|paragraph|text|markdown|第|页|行", re.IGNORECASE)
 
 
 def _location_matches(cited: str, valid: str) -> bool:
@@ -258,12 +269,19 @@ def _work(task_id):
         if not plan:
             history = "\n".join(f'{m["role"]}: {m["body"]}' for m in _context_messages(item))
             try:
-                raw = invoke(task_id, "planner", "Return ONLY a JSON array of 2-4 strings (not objects) for this goal. "
-                             "Each element must be a plain string like \"第一步做什么\". "
+                raw = invoke(task_id, "planner", "Return ONLY a JSON object with a \"steps\" array of 2-4 plain strings, "
+                             'like {"steps": ["第一步做什么", "第二步做什么"]}. '
+                             "Each element must be a plain string. "
                              f"Include research and a final deliverable. Conversation:\n{history}",
                              cancel_token=token, json_mode=True,
                              on_delta=lambda text: emit(task_id, "plan_delta", text=text)).output
                 parsed = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
+                # json_mode (response_format json_object) wraps the array under a key.
+                if isinstance(parsed, dict):
+                    for key in ("steps", "plan", "result", "list"):
+                        if isinstance(parsed.get(key), list):
+                            parsed = parsed[key]
+                            break
                 if isinstance(parsed, list):
                     # Accept both plain strings and {"step":...} objects; normalize to strings.
                     steps = []
