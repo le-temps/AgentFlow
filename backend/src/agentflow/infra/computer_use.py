@@ -331,9 +331,10 @@ def list_windows() -> list:
 def _force_foreground(hwnd: int) -> None:
     """Bring a window to the foreground reliably despite Windows foreground lock.
 
-    Restores it if minimized, attaches this thread's input queue to the foreground
-    thread (so Windows treats us as having received input), then SetForegroundWindow
-    + BringWindowToTop, plus the ALT-key trick to simulate keyboard activity.
+    The ALT-key trick first (simulates keyboard activity so the system unblocks a
+    background process), then AttachThreadInput + SetForegroundWindow + BringWindowToTop.
+    SetForegroundWindow/BringWindowToTop may raise access-denied when Windows still
+    refuses; swallow those and let focus_window's foreground verification decide.
     """
     if win32gui.IsIconic(hwnd):
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
@@ -343,18 +344,23 @@ def _force_foreground(hwnd: int) -> None:
     attached = False
     if fg_thread and fg_thread != this_thread:
         try:
-            win32process.AttachThreadInput(this_thread, fg_thread, True)
-            attached = True
+            attached = bool(win32process.AttachThreadInput(this_thread, fg_thread, True))
         except Exception:
             attached = False
     try:
-        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-        win32gui.SetForegroundWindow(hwnd)
-        win32gui.BringWindowToTop(hwnd)
-        # ALT trick: a brief key press makes the system see keyboard activity,
-        # which unblocks foreground switching from a background thread.
+        # ALT trick BEFORE the switch: a brief key press makes the system see
+        # keyboard activity, unblocking foreground switching from a background thread.
         win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
         win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        try:
+            win32gui.BringWindowToTop(hwnd)
+        except Exception:
+            pass
     finally:
         if attached:
             try:
