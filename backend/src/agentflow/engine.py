@@ -118,7 +118,7 @@ def invoke(task_id, role, input_text, on_delta=None, search=knowledge.search, ca
 
 def create(goal, require_plan_approval=False, access_level="public", mode="task",
            workspace_id="agentflow", model_name=None, permission_mode="ask"):
-    if mode not in {"auto", "agent", "chat", "task"}:
+    if mode not in {"auto", "agent", "chat", "task", "delegate"}:
         raise ValueError(f"Unsupported mode: {mode}")
     if permission_mode not in {"read_only", "ask", "full"}:
         raise ValueError(f"Unsupported permission mode: {permission_mode}")
@@ -615,7 +615,7 @@ def receive_message(task_id, body, mode="auto"):
     """Accept a follow-up immediately; batch messages arriving during a turn."""
     if not body or not body.strip():
         raise ValueError("Message must not be empty")
-    if mode not in {"auto", "agent", "chat", "task"}:
+    if mode not in {"auto", "agent", "chat", "task", "delegate"}:
         raise ValueError("Unknown mode")
     with _lock:
         if not store.one("SELECT id FROM tasks WHERE id=?", (task_id,)):

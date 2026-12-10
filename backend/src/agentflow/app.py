@@ -475,7 +475,7 @@ def create_task(data: Goal):
     _check_model_name(data.model_name)
     if data.permission_mode not in {"read_only", "ask", "full"}:
         raise HTTPException(422, "Unknown permission mode")
-    if data.mode not in {"auto", "agent", "chat", "task"}:
+    if data.mode not in {"auto", "agent", "chat", "task", "delegate"}:
         raise HTTPException(422, "Unknown mode")
     if not store.one("SELECT id FROM workspaces WHERE id=?", (data.workspace_id,)):
         raise HTTPException(422, "Unknown workspace")
@@ -771,7 +771,7 @@ def message(task_id: str, data: Goal):
     item = store.task(task_id)
     if not item:
         raise HTTPException(404)
-    if data.mode not in {"auto", "agent", "chat", "task"}:
+    if data.mode not in {"auto", "agent", "chat", "task", "delegate"}:
         raise HTTPException(422, "Unknown mode")
     try:
         return engine.receive_message(task_id, data.goal, data.mode)
