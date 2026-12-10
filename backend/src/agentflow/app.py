@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import os
+import threading
 import uuid
 import zipfile
 from contextlib import asynccontextmanager
@@ -345,12 +346,44 @@ def documents(folder_id: str | None = None, limit: int = 200, offset: int = 0):
 async def upload(file: UploadFile = File(...), folder_id: str | None = Form(None),
                  access_level: str = Form("public")):
     _check_level(access_level)
+    name = file.filename or ""
+    content = await file.read()
+    import_id = store.create_import(name)
+    threading.Thread(target=_run_import,
+                     args=(import_id, folder_id or None, name, content, access_level),
+                     daemon=True).start()
+    return {"import_id": import_id, "status": "pending"}
+
+
+@app.post("/api/documents/batch")
+async def upload_batch(files: list[UploadFile] = File(...),
+                       folder_id: str | None = Form(None),
+                       access_level: str = Form("public")):
+    _check_level(access_level)
+    imports = []
+    for file in files:
+        name = file.filename or ""
+        content = await file.read()
+        import_id = store.create_import(name)
+        threading.Thread(target=_run_import,
+                         args=(import_id, folder_id or None, name, content, access_level),
+                         daemon=True).start()
+        imports.append({"import_id": import_id, "name": name})
+    return {"imports": imports}
+
+
+@app.get("/api/document-imports")
+def document_imports(limit: int = 50):
+    return {"imports": store.list_imports(limit)}
+
+
+def _run_import(import_id: str, folder_id, name: str, content: bytes, access_level: str) -> None:
     try:
-        doc_id = knowledge.add_document(folder_id or None, file.filename or "", await file.read(),
-                                        access_level)
-    except (ValueError, RuntimeError) as exc:
-        raise HTTPException(422, str(exc)) from exc
-    return {"id": doc_id}
+        doc_id = knowledge.add_document(folder_id, name, content, access_level)
+    except Exception as exc:  # noqa: BLE001  surface the failure on the import job
+        store.set_import_status(import_id, "failed", error=str(exc))
+        return
+    store.set_import_status(import_id, "done", document_id=doc_id)
 
 
 @app.patch("/api/documents/{doc_id}")

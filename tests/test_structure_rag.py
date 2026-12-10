@@ -155,5 +155,31 @@ class TestLayoutStructure(unittest.TestCase):
         structure.assert_not_called()
 
 
+class TestImportJobs(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(dir=r"D:\Develop\Pycharm\AgentFlow")
+        self.original = store.DB_PATH
+        store.DB_PATH = Path(self.tmp) / "a.sqlite3"
+        store.init()
+
+    def tearDown(self):
+        store.DB_PATH = self.original
+
+    def test_import_job_lifecycle(self):
+        jid = store.create_import("a.txt")
+        self.assertEqual(store.list_imports(10)[0]["status"], "pending")
+        store.set_import_status(jid, "done", document_id="doc1")
+        row = store.list_imports(10)[0]
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(row["document_id"], "doc1")
+
+    def test_import_job_failed_records_error(self):
+        jid = store.create_import("bad.pdf")
+        store.set_import_status(jid, "failed", error="no text")
+        row = store.list_imports(10)[0]
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["error"], "no text")
+
+
 if __name__ == "__main__":
     unittest.main()

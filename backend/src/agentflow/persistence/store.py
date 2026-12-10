@@ -57,6 +57,9 @@ def init():
           chunk_id TEXT PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
           dim INTEGER NOT NULL, vector BLOB NOT NULL);
         CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
+        CREATE TABLE IF NOT EXISTS document_imports (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+          document_id TEXT, error TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS tasks (
           id TEXT PRIMARY KEY, goal TEXT NOT NULL, status TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '[]',
           result TEXT NOT NULL DEFAULT '', cursor INTEGER NOT NULL DEFAULT 0,
@@ -268,6 +271,22 @@ def one(query, params=()):
 def run(query, params=()):
     with db() as c:
         c.execute(query, params)
+
+
+def create_import(name: str) -> str:
+    """Register a background document-import job and return its id."""
+    import_id = new_id()
+    run("INSERT INTO document_imports(id,name,status) VALUES(?,?,'pending')", (import_id, name))
+    return import_id
+
+
+def set_import_status(import_id: str, status: str, document_id=None, error=None) -> None:
+    run("UPDATE document_imports SET status=?,document_id=?,error=? WHERE id=?",
+        (status, document_id, error, import_id))
+
+
+def list_imports(limit: int = 50):
+    return rows("SELECT * FROM document_imports ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,))
 
 
 def event(task_id, kind, payload):

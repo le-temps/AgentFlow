@@ -51,9 +51,21 @@ with tempfile.TemporaryDirectory() as directory:
         upload = urllib.request.Request("http://127.0.0.1:8767/api/documents", data=body,
                                         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
         with urllib.request.urlopen(upload, timeout=3) as response:
-            doc = json.load(response)
+            job = json.load(response)
+        # Ingestion is async: poll the import job until the document is ready.
+        doc_id = None
+        for _ in range(60):
+            imports = json.loads(request("/api/document-imports?limit=10")[1])["imports"]
+            job_row = next((i for i in imports if i["id"] == job["import_id"]), None)
+            if job_row and job_row["status"] == "done":
+                doc_id = job_row["document_id"]
+                break
+            if job_row and job_row["status"] == "failed":
+                raise RuntimeError(f"import failed: {job_row['error']}")
+            time.sleep(0.2)
+        assert doc_id, "document import did not finish"
         assert json.loads(request("/api/search?q=Budget")[1])[0]["document"] == "notes.txt"
-        request("/api/documents/" + doc["id"], method="DELETE")
+        request("/api/documents/" + doc_id, method="DELETE")
         assert json.loads(request("/api/search?q=Budget")[1]) == []
         task = json.loads(request("/api/tasks", {"goal": "What is the budget?",
                                                "mode": "task", "require_plan_approval": True})[1])
