@@ -63,20 +63,19 @@ function registerDesktopApi() {
       properties: ['openFile', 'multiSelections'],
       filters: [{ name: '支持的资料', extensions: ['pdf', 'docx', 'txt'] }],
     })
-    if (choice.canceled) return { canceled: true, uploaded: [] }
-    const uploaded = []
+    if (choice.canceled) return { canceled: true, imports: [] }
+    const form = new FormData()
     for (const path of choice.filePaths) {
       if ((await stat(path)).size > MAX_UPLOAD_BYTES) throw new Error(`文件超过 50 MB：${path}`)
       const name = path.split(/[\\/]/).pop()
-      const form = new FormData()
-      form.append('file', new Blob([await readFile(path)]), name)
-      form.append('folder_id', typeof options.folderId === 'string' ? options.folderId : '')
-      form.append('access_level', accessLevel)
-      const response = await fetch(`${origin}/api/documents`, { method: 'POST', body: form })
-      if (!response.ok) throw new Error(`${name} 上传失败：${(await response.text()).slice(0, 200)}`)
-      uploaded.push({ name, ...(await response.json()) })
+      form.append('files', new Blob([await readFile(path)]), name)
     }
-    return { canceled: false, uploaded }
+    form.append('folder_id', typeof options.folderId === 'string' ? options.folderId : '')
+    form.append('access_level', accessLevel)
+    const response = await fetch(`${origin}/api/documents/batch`, { method: 'POST', body: form })
+    if (!response.ok) throw new Error(`上传失败：${(await response.text()).slice(0, 200)}`)
+    const { imports } = await response.json()
+    return { canceled: false, imports }
   })
   ipcMain.handle('agentflow:notify', (event, message) => {
     assertAgentFlowWindow(event)

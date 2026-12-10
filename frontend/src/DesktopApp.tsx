@@ -239,7 +239,26 @@ export default function DesktopApp() {
   async function uploadFromDesktop() {
     const desktop = window.agentflowDesktop
     if (!desktop) return
-    await run(() => desktop.uploadDocuments({ folderId, accessLevel: uploadLevel }))
+    setBusy(true); setError('')
+    let res
+    try {
+      res = await desktop.uploadDocuments({ folderId, accessLevel: uploadLevel })
+    } catch (e) {
+      setError(errorMessage(e)); setBusy(false); return
+    }
+    setBusy(false)
+    if (res.canceled) return
+    const ids = new Set((res.imports || []).map(imp => imp.import_id))
+    if (!ids.size) return
+    setNotice(`正在导入 ${ids.size} 个文件…`)
+    for (let i = 0; i < 90; i++) {
+      const r = await api<{ imports: { id: string; status: string }[] }>('/document-imports?limit=200')
+      const mine = r.imports.filter(x => ids.has(x.id))
+      if (mine.length && mine.every(x => x.status !== 'pending')) break
+      await new Promise(resolve => setTimeout(resolve, 2000))
+    }
+    await refreshList()
+    setNotice(`已导入 ${ids.size} 个文件`)
   }
 
   async function chooseCommand(id: CommandId) {
@@ -392,8 +411,8 @@ export default function DesktopApp() {
         {notice && <div className="af-notice" role="status">{notice}<button onClick={() => setNotice('')}>关闭</button></div>}
         {view === 'automations' ? <AutomationsPanel openTask={id => { setWorkspaceId(tasks.find(entry => entry.id === id)?.workspace_id || 'agentflow'); selectConversation(id); setView('tasks') }} /> : view === 'plugins' ? <PluginsPanel /> : view === 'memory' ? <AgentMemoryPanel /> : view === 'knowledge' ? <>
           <div className="af-toolbar af-knowledge-toolbar"><div><small>工作空间 / 知识库</small><h1>知识库</h1></div><div className="af-toolbar-actions">{window.agentflowDesktop
-            ? <button className="af-primary af-upload" onClick={() => void uploadFromDesktop()}><Upload size={16} /> 上传文件</button>
-            : <label className="af-primary af-upload"><Upload size={16} /> 上传文件<input type="file" multiple accept=".pdf,.docx,.txt" onChange={e => { if (e.target.files?.length) void uploadFiles(e.target.files); e.target.value = '' }} /></label>}</div></div>
+            ? <button className="af-primary af-upload" onClick={() => void uploadFromDesktop()}><Upload size={16} /> 批量导入</button>
+            : <label className="af-primary af-upload"><Upload size={16} /> 批量导入<input type="file" multiple accept=".pdf,.docx,.txt" onChange={e => { if (e.target.files?.length) void uploadFiles(e.target.files); e.target.value = '' }} /></label>}</div></div>
           <div className="af-knowledge"><div className="af-knowledge-nav"><SectionTitle action={<button title="新建目录" onClick={() => { const name = prompt('目录名称'); if (name?.trim()) void run(() => api('/folders', json('POST', { name: name.trim() }))) }}><FolderPlus size={16} /></button>}>文件夹</SectionTitle><button className={!folderId ? 'active' : ''} onClick={() => setFolderId('')}><BookOpen size={16} /> 全部资料 <span>{docTotal}</span></button>{folders.map(folder => <button key={folder.id} className={folderId === folder.id ? 'active' : ''} onClick={() => setFolderId(folder.id)}><Folder size={16} /> {folder.name}<span>{folder.document_count || 0}</span></button>)}</div>
             <div className="af-documents"><div className="af-documents-head"><div><strong>{folderId ? folders.find(f => f.id === folderId)?.name : '全部资料'}</strong><small>支持 PDF、DOCX 和 TXT；扫描版 PDF 可选 OCR</small></div><label>资料级别 <select value={uploadLevel} onChange={e => setUploadLevel(e.target.value)}>{ACCESS_LEVELS.map(level => <option key={level} value={level}>{ACCESS_LEVEL_LABELS[level]}</option>)}</select></label></div><div className="af-document-list">{visibleDocs.map(doc => <div className="af-document" key={doc.id}><div className="af-file-icon"><FileText size={19} /></div><div className="af-document-info"><strong>{doc.name}</strong><small>{ACCESS_LEVEL_LABELS[doc.access_level] || doc.access_level} · {doc.created_at?.slice(0, 16)}</small></div><select aria-label="移动文件" value={doc.folder_id || ''} onChange={e => void run(() => api(`/documents/${doc.id}`, json('PATCH', { folder_id: e.target.value || null })))}><option value="">默认知识库</option>{folders.map(folder => <option value={folder.id} key={folder.id}>{folder.name}</option>)}</select><button title="重命名" onClick={() => { const name = prompt('新文件名', doc.name); if (name?.trim()) void run(() => api(`/documents/${doc.id}`, json('PATCH', { name: name.trim() }))) }}><MoreHorizontal size={17} /></button><button title="删除" onClick={() => { if (confirm(`删除 ${doc.name}？`)) void run(() => api(`/documents/${doc.id}`, { method: 'DELETE' })) }}><Trash2 size={17} /></button></div>)}{visibleDocs.length === 0 && <div className="af-empty-docs"><Upload size={24} /><strong>这里还没有资料</strong><span>上传文件后，Agent 就可以从中查找证据。</span></div>}</div>{documents.length < docTotal && <div className="af-load-more"><button onClick={() => void loadMoreDocuments()}>加载更多（已显示 {documents.length} / {docTotal}）</button></div>}</div></div>
         </> : <>

@@ -6,7 +6,7 @@ declare global {
       pickWorkspace(): Promise<{ canceled: boolean; path: string | null }>
       uploadDocuments(options: { folderId: string; accessLevel: string }): Promise<{
         canceled: boolean
-        uploaded: { id: string; name: string }[]
+        imports: { import_id: string; name: string }[]
       }>
       notify(message: string): Promise<boolean>
     }
