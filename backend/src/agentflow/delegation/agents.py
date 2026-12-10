@@ -149,143 +149,8 @@ def delegate(agent: str, task: str, task_id: str | None = None,
                                               timeout=timeout, source_root=source_root)
         return external_agents.run_codebuddy(task_id or "", task,
                                              timeout=timeout, source_root=source_root)
-    return _delegate_computer_use(spec, task)
+    raise RuntimeError(f"Agent {agent} is not a CLI agent")
 
-
-def _cua_call(name: str, args: dict) -> dict:
-    """Call one cua-driver MCP tool (configured via AGENTFLOW_MCP_SERVERS)."""
-    from agentflow.adapters import mcp_client
-    for server in mcp_client._servers_from_env():
-        if server.get("name") == "cua":
-            return mcp_client._call_tool(server, name, args)
-    raise RuntimeError("cua MCP server is not configured")
-
-
-def _cua_find_window(title: str) -> tuple[int, int] | None:
-    """Return (pid, window_id) for a window whose title contains `title`."""
-    import re
-    res = _cua_call("list_windows", {})
-    for line in res.get("text", "").splitlines():
-        if title.lower() not in line.lower():
-            continue
-        match = re.search(r"\(pid\s+(\d+)\).*\[window_id:\s*(\d+)\]", line)
-        if match:
-            return int(match.group(1)), int(match.group(2))
-    return None
-
-
-def _cancellable_sleep(seconds: float, cancel_token) -> None:
-    """Sleep in small increments, checking the cancel token so Stop is prompt."""
-    import time
-    deadline = time.time() + seconds
-    while time.time() < deadline:
-        if cancel_token is not None:
-            cancel_token.check()
-        time.sleep(min(0.5, max(0.0, deadline - time.time())))
-
-
-def _delegate_via_cua(spec: AgentSpec, task: str,
-                      follow_ups: list[str] | None = None, cancel_token=None) -> tuple[str, list[AgentTurn]]:
-    """Drive a GUI agent via cua-driver (background activation + key delivery + OCR read)."""
-    found = _cua_find_window(spec.window_title)
-    if not found:
-        raise RuntimeError(f"cua: no window matches '{spec.window_title}'")
-    pid, window_id = found
-    turns: list[AgentTurn] = []
-    for message in [task] + list(follow_ups or []):
-        if cancel_token is not None:
-            cancel_token.check()
-        _cua_call("bring_to_front", {"pid": pid, "window_id": window_id})
-        # Put the text on the clipboard, paste into the app via a background hotkey,
-        # and submit with a background return key (no foreground-steal needed).
-        import win32clipboard
-        win32clipboard.OpenClipboard()
-        try:
-            win32clipboard.EmptyClipboard()
-            win32clipboard.SetClipboardText(message, win32clipboard.CF_UNICODETEXT)
-        finally:
-            win32clipboard.CloseClipboard()
-        _cua_call("hotkey", {"pid": pid, "window_id": window_id, "keys": ["ctrl", "v"]})
-        _cua_call("press_key", {"pid": pid, "window_id": window_id, "key": "return"})
-        _cancellable_sleep(5, cancel_token)
-        # Read the reply: capture the target window's screenshot and OCR it.
-        if cancel_token is not None:
-            cancel_token.check()
-        from agentflow.infra import computer_use
-        shot_path = _cua_screenshot_path()
-        try:
-            _cua_call("get_window_state", {"pid": pid, "window_id": window_id,
-                                           "screenshot_out_file": shot_path, "include_screenshot": True})
-            ocr = computer_use.ocr_text(shot_path)
-            reply = _extract_reply(ocr, message)
-        except Exception:
-            reply = ""
-        turns.append(AgentTurn("user", message))
-        turns.append(AgentTurn("assistant", reply or "(未识别到回复)"))
-    final = turns[-1].text if turns else ""
-    return f"{spec.label} 回复（cua-driver）：\n{final}", turns
-
-
-def _cua_screenshot_path() -> str:
-    from pathlib import Path
-    import tempfile
-    return str(Path(tempfile.gettempdir()) / "agentflow-cua-shot.png")
-
-
-def _extract_reply(ocr_text: str, task: str) -> str:
-    """Extract the assistant's latest reply from noisy window-OCR text."""
-    from agentflow.runtime import gateway
-    prompt = (
-        "下面是桌面聊天应用窗口截图 OCR 出的文字，夹杂大量界面元素（侧边栏、菜单、历史会话标题等）。"
-        f"请只提取该应用对用户消息「{task}」的最新回复正文，忽略一切界面文字。"
-        "如果正文里没有回复，返回空。只返回回复正文，不要任何解释。\n\nOCR 文字：\n" + ocr_text[:4000]
-    )
-    try:
-        return gateway.model(prompt).strip()
-    except Exception:
-        return ""
-
-
-def _delegate_computer_use(spec: AgentSpec, task: str,
-                           follow_ups: list[str] | None = None,
-                           cancel_token=None) -> tuple[str, list[AgentTurn]]:
-    """Drive a desktop agent via computer-use: send task (+follow-ups), read each reply.
-
-    Tries cua-driver (background, no foreground-steal) first; falls back to the
-    pywin32 foreground automation when cua-driver is unavailable. Cancellation is
-    re-raised so it is not swallowed by the fallback.
-    """
-    try:
-        return _delegate_via_cua(spec, task, follow_ups, cancel_token)
-    except _TurnCancelled:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        from agentflow.infra import computer_use
-        if not computer_use.enabled():
-            raise RuntimeError(f"Computer use unavailable (cua: {exc})") from exc
-        turns: list[AgentTurn] = []
-        for message in [task] + list(follow_ups or []):
-            if cancel_token is not None:
-                cancel_token.check()
-            computer_use.send_to_window(spec.window_title, message)
-            reply = computer_use.read_window_reply(spec.window_title)
-            turns.append(AgentTurn("user", message))
-            turns.append(AgentTurn("assistant", reply))
-        final = turns[-1].text if turns else ""
-        return f"{spec.label} 回复：\n{final}", turns
-
-
-def dialogue(agent: str, messages: list[str]) -> list[AgentTurn]:
-    """Multi-round dialogue with a GUI agent (doubao/workbuddy): send each message, read each reply."""
-    spec = _BY_NAME.get(agent)
-    if spec is None:
-        raise ValueError(f"Unknown agent: {agent}")
-    if spec.kind != "computer_use":
-        raise ValueError(f"Agent {agent} is not a computer-use (GUI) agent")
-    if not messages:
-        raise ValueError("dialogue requires at least one message")
-    _, turns = _delegate_computer_use(spec, messages[0], messages[1:])
-    return turns
 
 
 def read_agent_memory(agent: str, limit: int = 5) -> str:
@@ -366,12 +231,7 @@ def _apply_follow_up(results: list[DelegationResult], agent: str, question: str,
         if r.agent != agent:
             continue
         try:
-            if spec.kind == "computer_use":
-                _, turns = _delegate_computer_use(spec, question, cancel_token=cancel_token)
-                reply = turns[-1].text if turns else ""
-                r.turns.extend(turns)
-            else:
-                reply = delegate(agent, f"追问：{question}", task_id)
+            reply = delegate(agent, f"追问：{question}", task_id)
             r.result += f"\n\n追问「{question}」的回复：\n{reply}"
             r.ok = True
             r.error = ""
@@ -425,11 +285,7 @@ def decompose_and_delegate(task: str, task_id: str | None = None,
         turns: list[AgentTurn] = []
         try:
             spec = _BY_NAME[agent]
-            if spec.kind == "computer_use":
-                result, turns = _delegate_computer_use(spec, subtask, cancel_token=cancel_token)
-                ok, error = True, ""
-            else:
-                result, ok, error = delegate(agent, subtask, task_id, source_root), True, ""
+            result, ok, error = delegate(agent, subtask, task_id, source_root), True, ""
         except Exception as exc:  # noqa: BLE001  one failing subtask must not kill the rest
             result, ok, error = "", False, str(exc)
         results.append(DelegationResult(agent, subtask, result, ok, error, turns))

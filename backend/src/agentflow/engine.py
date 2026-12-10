@@ -257,12 +257,12 @@ def _work(task_id):
                 if isinstance(parsed, list):
                     # Accept both plain strings and {"step":...} objects; normalize to strings.
                     steps = []
-                    for item in parsed:
-                        if isinstance(item, str):
-                            steps.append(item.strip())
-                        elif isinstance(item, dict):
-                            step = str(item.get("step") or item.get("title")
-                                       or item.get("description") or item.get("name") or "").strip()
+                    for entry in parsed:
+                        if isinstance(entry, str):
+                            steps.append(entry.strip())
+                        elif isinstance(entry, dict):
+                            step = str(entry.get("step") or entry.get("title")
+                                       or entry.get("description") or entry.get("name") or "").strip()
                             if step:
                                 steps.append(step)
                     plan = [s for s in steps if s]
