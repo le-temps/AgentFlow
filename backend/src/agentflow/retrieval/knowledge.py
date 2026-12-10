@@ -20,6 +20,7 @@ import json
 import os
 import re
 import tempfile
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from xml.etree import ElementTree
@@ -301,16 +302,27 @@ def add_document(folder_id, name, content, access_level="public", on_progress=No
     if not body.strip():
         raise ValueError("No extractable text found")
     content_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    # Dedup only a genuine re-upload: identical content AND identical identity.
-    # The same body under a different name / folder / access level is a distinct
-    # document — content-addressing must never merge identities or downgrade access.
+    now = datetime.now(timezone.utc).isoformat()
+    # Versioning: a re-upload under the same identity (name + folder + access_level)
+    # supersedes the previous version. Identical content is a no-op (dedup); a
+    # different body retires the old row so retrieval never mixes stale facts
+    # with fresh ones (the "200 -> 500" conflict scenario).
     existing = store.one(
-        "SELECT id FROM documents WHERE content_hash=? AND name=? "
-        "AND access_level=? AND folder_id IS ?",
-        (content_hash, name, access_level, folder_id))
+        "SELECT id, version, content_hash FROM documents WHERE name=? "
+        "AND access_level=? AND folder_id IS ? AND superseded=0 "
+        "ORDER BY version DESC LIMIT 1",
+        (name, access_level, folder_id))
     if existing:
-        return existing["id"]
-    doc_id = store.new_id()
+        if existing["content_hash"] == content_hash:
+            return existing["id"]
+        doc_id = store.new_id()
+        version = (existing["version"] or 1) + 1
+        with store.db() as c:
+            c.execute("UPDATE documents SET superseded=1, updated_at=? WHERE id=?",
+                      (now, existing["id"]))
+    else:
+        doc_id = store.new_id()
+        version = 1
     # Save the original file verbatim so the reader can show the PDF/MD/TXT.
     ext = Path(name).suffix.lower() or ".txt"
     originals_dir = store.DB_PATH.parent / "originals"
@@ -353,9 +365,10 @@ def add_document(folder_id, name, content, access_level="public", on_progress=No
                            ch.heading_level, json.dumps(ch.heading_path, ensure_ascii=False),
                            section_id))
     with store.db() as c:
-        c.execute("INSERT INTO documents(id,folder_id,name,body,access_level,content_hash,original_ext) "
-                  "VALUES(?,?,?,?,?,?,?)",
-                  (doc_id, folder_id, name, body, access_level, content_hash, ext))
+        c.execute("INSERT INTO documents(id,folder_id,name,body,access_level,content_hash,original_ext,"
+                  "version,updated_at,superseded) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                  (doc_id, folder_id, name, body, access_level, content_hash, ext,
+                   version, now, 0))
         for row in sections:
             c.execute("INSERT INTO sections(id,document_id,parent_id,level,title,path) "
                       "VALUES(?,?,?,?,?,?)", row)
@@ -438,7 +451,7 @@ def _bm25(query: str, allowed: list[str], marks: str, limit: int) -> list[dict]:
                    bm25(chunk_search_zh) AS rank
             FROM chunk_search_zh JOIN chunks c ON c.rowid=chunk_search_zh.rowid
             JOIN documents d ON d.id=c.document_id
-            WHERE chunk_search_zh MATCH ? AND d.access_level IN ({marks})
+            WHERE chunk_search_zh MATCH ? AND d.access_level IN ({marks}) AND d.superseded=0
             ORDER BY rank LIMIT ?""", (expression, *allowed, limit))]
 
 
@@ -448,7 +461,7 @@ def _vector(query: str, allowed: list[str], marks: str, limit: int) -> list[dict
                    c.location,c.body,c.heading,c.start,c.end,c.heading_level,c.heading_path
             FROM chunk_embeddings e JOIN chunks c ON c.id=e.chunk_id
             JOIN documents d ON d.id=c.document_id
-            WHERE d.access_level IN ({marks})""", tuple(allowed))
+            WHERE d.access_level IN ({marks}) AND d.superseded=0""", tuple(allowed))
     if not rows:
         return []
     # Handle a single (dominant) dim; a model switch can leave mixed dims.

@@ -34,7 +34,7 @@ def _search_abstracts(query: str, clearance: str, limit: int) -> list[dict]:
                    d.name AS document
             FROM section_embeddings e JOIN sections s ON s.id=e.section_id
             JOIN documents d ON d.id=s.document_id
-            WHERE d.access_level IN ({marks})""", tuple(allowed))
+            WHERE d.access_level IN ({marks}) AND d.superseded=0""", tuple(allowed))
     if not rows:
         return []
     dim = max({r["dim"] for r in rows}, key=lambda d: sum(1 for r in rows if r["dim"] == d))
@@ -87,7 +87,7 @@ def grep(uri: str, query: str, clearance: str = "public", limit: int = 10) -> li
                    bm25(chunk_search_zh) AS rank
             FROM chunk_search_zh JOIN chunks c ON c.rowid=chunk_search_zh.rowid
             JOIN documents d ON d.id=c.document_id
-            WHERE chunk_search_zh MATCH ? AND c.section_id IN ({ids}) AND d.access_level IN ({marks})
+            WHERE chunk_search_zh MATCH ? AND c.section_id IN ({ids}) AND d.access_level IN ({marks}) AND d.superseded=0
             ORDER BY rank LIMIT ?""",
         (expression, *[d["id"] for d in desc], *allowed, limit))
     return [dict(r) for r in rows]

@@ -1,5 +1,5 @@
 export type Folder = { id: string; name: string; parent_id: string | null; document_count?: number }
-export type Document = { id: string; name: string; folder_id: string | null; access_level: string; created_at: string; original_ext?: string | null }
+export type Document = { id: string; name: string; folder_id: string | null; access_level: string; created_at: string; original_ext?: string | null; version?: number; updated_at?: string | null }
 export type DocumentPage = { documents: Document[]; total: number }
 export type Workspace = { id: string; name: string; path: string | null; created_at: string }
 export type TaskSummary = { id: string; goal: string; status: string; mode: string; route: string; workspace_id: string; created_at: string }

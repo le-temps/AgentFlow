@@ -35,7 +35,9 @@ def init():
         CREATE TABLE IF NOT EXISTS documents (
           id TEXT PRIMARY KEY, folder_id TEXT REFERENCES folders(id), name TEXT NOT NULL,
           body TEXT NOT NULL, access_level TEXT NOT NULL DEFAULT 'public',
-          content_hash TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+          content_hash TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          original_ext TEXT, version INTEGER NOT NULL DEFAULT 1,
+          updated_at TEXT, superseded INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS sections (
           id TEXT PRIMARY KEY,
           document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -261,6 +263,13 @@ def init():
             c.execute("ALTER TABLE documents ADD COLUMN content_hash TEXT")
         if "original_ext" not in doc_columns:
             c.execute("ALTER TABLE documents ADD COLUMN original_ext TEXT")
+        if "version" not in doc_columns:
+            c.execute("ALTER TABLE documents ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+        if "updated_at" not in doc_columns:
+            c.execute("ALTER TABLE documents ADD COLUMN updated_at TEXT")
+        if "superseded" not in doc_columns:
+            c.execute("ALTER TABLE documents ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0")
+        doc_columns = {row["name"] for row in c.execute("PRAGMA table_info(documents)")}
         job_columns = {row["name"] for row in c.execute("PRAGMA table_info(worker_jobs)")}
         if "cancel_requested" not in job_columns:
             c.execute("ALTER TABLE worker_jobs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0")

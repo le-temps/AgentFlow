@@ -53,11 +53,29 @@ def _record_usage(task_id, outcome):
         pass
 
 
+def _hit_context(h):
+    """A retrieved chunk's 'document › section path' label (chunk context completion).
+
+    Prepending this lets the model place a single chunk back into its document
+    instead of reading it as a floating fragment.
+    """
+    document = str(h.get("document") or "")
+    path = h.get("heading_path") or ""
+    if isinstance(path, str) and path.startswith("["):
+        try:
+            parts = json.loads(path)
+            if isinstance(parts, list) and parts:
+                path = " › ".join(str(p) for p in parts)
+        except Exception:
+            path = ""
+    return f"{document} › {path}" if path else document
+
+
 def source_excerpts(hits):
     if not hits:
         return "知识库中没有足够证据完成该任务。"
     return "以下仅列出检索到的原文证据，尚未形成可靠结论：\n" + "\n".join(
-        f'[{h["document"]}, {h["location"]}] {h["body"][:240]}' for h in hits[:5])
+        f'《{_hit_context(h)}》 [{h["document"]}, {h["location"]}] {h["body"][:240]}' for h in hits[:5])
 
 
 def citation_refs(text):
@@ -293,7 +311,7 @@ def _work(task_id):
             store.run("UPDATE tasks SET cursor=? WHERE id=?", (i + 1, task_id))
             emit(task_id, "step_completed", index=i, step=step)
         unique = list({h["id"]: h for h in evidence}.values())
-        context = "\n".join(f'[{h["document"]}, {h["location"]}] {h["body"]}' for h in unique)
+        context = "\n".join(f'《{_hit_context(h)}》 [{h["document"]}, {h["location"]}] {h["body"]}' for h in unique)
         if store.one("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,))["cancel_requested"]:
             store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
             emit(task_id, "paused", after_step=len(plan))
