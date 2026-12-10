@@ -313,26 +313,50 @@ def add_document(folder_id, name, content, access_level="public", on_progress=No
     doc_id = store.new_id()
     if on_progress:
         on_progress("切块与分词")
-    chunk_rows = []
     heading_stack: list[tuple[int, str]] = []
     semantic = embeddings_available()
+    chunk_objs = []
     for location, text in parts:
         chunks = (chunking.chunk_text_semantic(text, embed=_embed, location=location,
                                                heading_stack=heading_stack)
                   if semantic else
                   chunking.chunk_text(text, location=location, heading_stack=heading_stack))
-        for ch in chunks:
-            chunk_rows.append((store.new_id(), doc_id,
-                               f"{ch.location}, char {ch.start + 1}", ch.text,
-                               ch.heading, ch.start, ch.end, segment_text(ch.text),
-                               ch.heading_level, json.dumps(ch.heading_path, ensure_ascii=False)))
+        chunk_objs.extend(chunks)
+    # Build the VikingRAG section tree (directory) from heading paths; each chunk
+    # maps to its finest section. Sections are URI-addressable by id; the tree is
+    # materialized via parent_id for scoped access.
+    section_ids: dict[tuple[str, ...], str] = {}
+    sections: list[tuple] = []
+    chunk_rows = []
+    for ch in chunk_objs:
+        section_id = None
+        path = ch.heading_path
+        if path:
+            parent_id = None
+            for i in range(len(path)):
+                prefix = path[:i + 1]
+                if prefix not in section_ids:
+                    sid = store.new_id()
+                    section_ids[prefix] = sid
+                    sections.append((sid, doc_id, parent_id, i + 1, prefix[-1],
+                                     json.dumps(list(prefix), ensure_ascii=False)))
+                parent_id = section_ids[prefix]
+            section_id = section_ids[path]
+        chunk_rows.append((store.new_id(), doc_id,
+                           f"{ch.location}, char {ch.start + 1}", ch.text,
+                           ch.heading, ch.start, ch.end, segment_text(ch.text),
+                           ch.heading_level, json.dumps(ch.heading_path, ensure_ascii=False),
+                           section_id))
     with store.db() as c:
         c.execute("INSERT INTO documents(id,folder_id,name,body,access_level,content_hash) "
                   "VALUES(?,?,?,?,?,?)",
                   (doc_id, folder_id, name, body, access_level, content_hash))
+        for row in sections:
+            c.execute("INSERT INTO sections(id,document_id,parent_id,level,title,path) "
+                      "VALUES(?,?,?,?,?,?)", row)
         for row in chunk_rows:
             c.execute("INSERT INTO chunks(id,document_id,location,body,heading,start,end,body_seg,"
-                      "heading_level,heading_path) VALUES(?,?,?,?,?,?,?,?,?,?)", row)
+                      "heading_level,heading_path,section_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)", row)
     # Batch embedding (one API call), best-effort.
     if embeddings_available() and chunk_rows:
         if on_progress:
@@ -346,7 +370,55 @@ def add_document(folder_id, name, content, access_level="public", on_progress=No
                                   (chunk_id, len(vec), vector.pack(vec)))
         except Exception:
             pass  # degrade to BM25-only indexing
+    # VikingRAG bottom-up abstracts + section embeddings (best-effort, needs model).
+    if sections and embeddings_available():
+        if on_progress:
+            on_progress("生成章节摘要")
+        try:
+            _build_abstracts(doc_id, on_progress)
+            _embed_sections(doc_id)
+        except Exception:
+            pass  # abstracts are optional navigation aids
     return doc_id
+
+
+def _summarize(text: str) -> str:
+    from agentflow.runtime import gateway
+    return gateway.model("用一到两句中文总结下面内容，只输出总结本身：\n" + text,
+                         timeout_seconds=30).strip()
+
+
+def _build_abstracts(doc_id: str, on_progress=None) -> None:
+    """Bottom-up abstracts: a leaf summarizes its chunks; an internal node its children."""
+    sections = store.sections_of(doc_id)
+    if not sections:
+        return
+    for level in sorted({s["level"] for s in sections}, reverse=True):
+        for s in sections:
+            if s["level"] != level:
+                continue
+            children = [c for c in sections if c["parent_id"] == s["id"]]
+            if children:
+                text = "\n".join(f"- {c['title']}: {c['abstract'] or ''}" for c in children)
+            else:
+                rows = store.rows("SELECT body FROM chunks WHERE section_id=? LIMIT 20", (s["id"],))
+                text = "\n".join(r["body"][:400] for r in rows)
+            if not text.strip():
+                continue
+            abstract = _summarize(text[:4000])
+            store.run("UPDATE sections SET abstract=? WHERE id=?", (abstract, s["id"]))
+
+
+def _embed_sections(doc_id: str) -> None:
+    abstracts = [(s["id"], s["abstract"]) for s in store.sections_of(doc_id) if s.get("abstract")]
+    if not abstracts:
+        return
+    vecs = _embed([a for _, a in abstracts])
+    with store.db() as c:
+        for (sid, _), vec in zip(abstracts, vecs):
+            if vec:
+                c.execute("INSERT INTO section_embeddings(section_id,dim,vector) VALUES(?,?,?)",
+                          (sid, len(vec), vector.pack(vec)))
 
 
 # ---------------------------------------------------------------- retrieval

@@ -36,13 +36,23 @@ def init():
           id TEXT PRIMARY KEY, folder_id TEXT REFERENCES folders(id), name TEXT NOT NULL,
           body TEXT NOT NULL, access_level TEXT NOT NULL DEFAULT 'public',
           content_hash TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS sections (
+          id TEXT PRIMARY KEY,
+          document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          parent_id TEXT REFERENCES sections(id),
+          level INTEGER NOT NULL, title TEXT NOT NULL,
+          path TEXT NOT NULL, abstract TEXT,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX IF NOT EXISTS idx_sections_document ON sections(document_id);
+        CREATE INDEX IF NOT EXISTS idx_sections_parent ON sections(parent_id);
         CREATE TABLE IF NOT EXISTS chunks (
           id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
           location TEXT NOT NULL, body TEXT NOT NULL,
           heading TEXT NOT NULL DEFAULT '', start INTEGER NOT NULL DEFAULT 0,
           end INTEGER NOT NULL DEFAULT 0, body_seg TEXT NOT NULL DEFAULT '',
           heading_level INTEGER NOT NULL DEFAULT 0,
-          heading_path TEXT NOT NULL DEFAULT '');
+          heading_path TEXT NOT NULL DEFAULT '',
+          section_id TEXT REFERENCES sections(id));
         CREATE VIRTUAL TABLE IF NOT EXISTS chunk_search USING fts5(body, content='chunks', content_rowid='rowid');
         CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
           INSERT INTO chunk_search(rowid,body) VALUES(new.rowid,new.body); END;
@@ -56,6 +66,15 @@ def init():
         CREATE TABLE IF NOT EXISTS chunk_embeddings (
           chunk_id TEXT PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
           dim INTEGER NOT NULL, vector BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS section_embeddings (
+          section_id TEXT PRIMARY KEY REFERENCES sections(id) ON DELETE CASCADE,
+          dim INTEGER NOT NULL, vector BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS experience_edges (
+          id TEXT PRIMARY KEY,
+          query_embedding BLOB NOT NULL, dim INTEGER NOT NULL,
+          from_uri TEXT NOT NULL, to_uri TEXT NOT NULL,
+          document_id TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX IF NOT EXISTS idx_experience_document ON experience_edges(document_id);
         CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
         CREATE TABLE IF NOT EXISTS document_imports (
           id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
@@ -204,7 +223,8 @@ def init():
                           ("end", "INTEGER NOT NULL DEFAULT 0"),
                           ("body_seg", "TEXT NOT NULL DEFAULT ''"),
                           ("heading_level", "INTEGER NOT NULL DEFAULT 0"),
-                          ("heading_path", "TEXT NOT NULL DEFAULT ''")):
+                          ("heading_path", "TEXT NOT NULL DEFAULT ''"),
+                          ("section_id", "TEXT")):
             if name not in chunk_columns:
                 c.execute(f"ALTER TABLE chunks ADD COLUMN {name} {ddl}")
         import_columns = {row["name"] for row in c.execute("PRAGMA table_info(document_imports)")}
@@ -294,6 +314,19 @@ def set_import_progress(import_id: str, progress: str) -> None:
 
 def list_imports(limit: int = 50):
     return rows("SELECT * FROM document_imports ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,))
+
+
+def section_descendants(section_id: str):
+    """Return all section ids in the subtree rooted at ``section_id`` (inclusive)."""
+    return rows("""WITH RECURSIVE sub(id) AS (
+        SELECT id FROM sections WHERE id=?
+        UNION ALL
+        SELECT s.id FROM sections s JOIN sub ON s.parent_id=sub.id
+    ) SELECT id FROM sub""", (section_id,))
+
+
+def sections_of(document_id: str):
+    return rows("SELECT * FROM sections WHERE document_id=? ORDER BY level, title", (document_id,))
 
 
 def event(task_id, kind, payload):
