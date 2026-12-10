@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BrainCircuit, CalendarClock, FolderOpen, Keyboard, Pause, Play, Plus, Puzzle, RefreshCw, Trash2 } from 'lucide-react'
+import { Bot, BrainCircuit, CalendarClock, FolderOpen, Keyboard, Pause, Play, Plus, Puzzle, RefreshCw, Trash2 } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { api, getAgentActivity, getRecentAgentActivity, getTasks, getWorkspaces, json, setAgentLocations, syncAgentActivity, type AgentActivity, type AgentLocation, type TaskSummary, type Workspace as WorkspaceItem } from './api'
@@ -259,6 +259,51 @@ export function AgentMemoryPanel() {
           </section>
         ))}
         {recent.length === 0 && <p className="af-panel-empty">还没有导入任何跨 Agent 活动。</p>}
+      </div>
+    </div>
+  )
+}
+
+
+type ExternalAgent = { name: string; label: string; kind: string; description: string;
+  data_dir: string; found: boolean; reachable: boolean; window_title: string | null }
+
+
+export function AgentsPanel() {
+  const [agents, setAgents] = useState<ExternalAgent[]>([])
+  const [error, setError] = useState('')
+
+  async function refresh() {
+    setError('')
+    try {
+      const res = await api<{ agents: ExternalAgent[] }>('/agents')
+      setAgents(res.agents)
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+
+  useEffect(() => { void refresh() }, [])
+
+  return (
+    <div className="af-panel-page af-plugin-page">
+      <header>
+        <div><h1>智能体</h1><p>委派任务给本机外部智能体：豆包、WorkBuddy、Codex、Claude。对话里可用「委派」把活分给它们，或让 AgentFlow 拆分复杂任务后自动分发。</p></div>
+        <div className="af-panel-actions">
+          <button className="af-plugin-refresh" onClick={() => void refresh()}><RefreshCw size={17} /> 刷新</button>
+        </div>
+      </header>
+      {error && <p className="af-panel-error" role="alert">{error}</p>}
+      <div className="af-panel-card">
+        {agents.map(agent => (
+          <div className="af-plugin-row" key={agent.name}>
+            <div className="af-plugin-icon"><Bot size={18} /></div>
+            <div className="af-plugin-copy">
+              <strong>{agent.label} <span>{agent.reachable ? '✓ 可委派' : (agent.found ? '· 已发现（未运行）' : '✗ 未发现')}</span></strong>
+              <p>{agent.description}</p>
+              <small>{agent.kind === 'cli' ? 'CLI 调用' : 'computer-use 调用'}{agent.window_title ? ` · 窗口：${agent.window_title}` : ''} · 数据：{agent.data_dir}</small>
+            </div>
+          </div>
+        ))}
+        {agents.length === 0 && !error && <p className="af-panel-empty">正在加载智能体…</p>}
       </div>
     </div>
   )

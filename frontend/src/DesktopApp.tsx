@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, BookOpen, BrainCircuit, CalendarClock, Check, ChevronDown, ChevronRight, CirclePause, FileText, Folder, FolderPlus, LayoutPanelLeft, MoreHorizontal, PanelRightClose, PanelRightOpen, Play, Plus, Puzzle, Search, Settings2, Shield, Sparkles, Trash2, Upload } from 'lucide-react'
+import { ArrowUp, BookOpen, Bot, BrainCircuit, CalendarClock, Check, ChevronDown, ChevronRight, CirclePause, FileText, Folder, FolderPlus, LayoutPanelLeft, MoreHorizontal, PanelRightClose, PanelRightOpen, Play, Plus, Puzzle, Search, Settings2, Shield, Sparkles, Trash2, Upload } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ACCESS_LEVELS, ACCESS_LEVEL_LABELS, api, approveTool, getApprovals, getDocuments, getEvents, getFolders, getTask, getTasks, getWorkspaces, json, type Approval, type Document, type Folder as FolderType, type Task, type TaskSummary, type TraceEvent, type Workspace } from './api'
 import { computeDesktopColumns } from './dsh-layout'
 import { TraceCompact, TraceView, TurnTrace, splitTurns } from './TraceView'
-import { AgentMemoryPanel, AutomationsPanel, NewWorkspaceDialog, PluginsPanel } from './WorkbenchPanels'
+import { AgentMemoryPanel, AgentsPanel, AutomationsPanel, NewWorkspaceDialog, PluginsPanel } from './WorkbenchPanels'
 import { ComposerCommands, matchingCommands, type CommandId } from './ComposerCommands'
 import { QuestionCard, type PendingQuestions } from './QuestionCard'
 import './desktop.css'
@@ -13,7 +13,7 @@ import './conversation.css'
 import './dsh-theme.css'
 import './workbench.css'
 
-type View = 'tasks' | 'knowledge' | 'automations' | 'plugins' | 'memory'
+type View = 'tasks' | 'knowledge' | 'automations' | 'plugins' | 'memory' | 'agents'
 type Inspector = 'plan' | 'sources' | 'activity'
 type CommandDialog = 'goal' | 'feedback' | 'permission' | 'model' | null
 type EventData = TraceEvent & { data: Record<string, unknown> }
@@ -400,6 +400,7 @@ export default function DesktopApp() {
           <button className={view === 'automations' ? 'active' : ''} onClick={() => setView('automations')}><CalendarClock size={17} /> 自动化任务</button>
           <button className={view === 'knowledge' ? 'active' : ''} onClick={() => setView('knowledge')}><BookOpen size={17} /> 知识库</button>
           <button className={view === 'memory' ? 'active' : ''} onClick={() => setView('memory')}><BrainCircuit size={17} /> 跨 Agent 记忆</button>
+          <button className={view === 'agents' ? 'active' : ''} onClick={() => setView('agents')}><Bot size={17} /> 智能体</button>
         </nav>
         <div className="af-rail-heading"><span>工作区</span><button title="新建工作区" aria-label="新建工作区" onClick={() => setNewWorkspaceOpen(true)}><FolderPlus size={17} /></button></div>
         <div className="af-workspace-list">{visibleWorkspaces.map(space => <div key={space.id}>
@@ -416,7 +417,7 @@ export default function DesktopApp() {
       <main className="af-main">
         {error && <div className="af-error" role="alert">{error}<button onClick={() => setError('')}>关闭</button></div>}
         {notice && <div className="af-notice" role="status">{notice}<button onClick={() => setNotice('')}>关闭</button></div>}
-        {view === 'automations' ? <AutomationsPanel openTask={id => { setWorkspaceId(tasks.find(entry => entry.id === id)?.workspace_id || 'agentflow'); selectConversation(id); setView('tasks') }} /> : view === 'plugins' ? <PluginsPanel /> : view === 'memory' ? <AgentMemoryPanel /> : view === 'knowledge' ? <>
+        {view === 'automations' ? <AutomationsPanel openTask={id => { setWorkspaceId(tasks.find(entry => entry.id === id)?.workspace_id || 'agentflow'); selectConversation(id); setView('tasks') }} /> : view === 'plugins' ? <PluginsPanel /> : view === 'memory' ? <AgentMemoryPanel /> : view === 'agents' ? <AgentsPanel /> : view === 'knowledge' ? <>
           <div className="af-toolbar af-knowledge-toolbar"><div><small>工作空间 / 知识库</small><h1>知识库</h1></div><div className="af-toolbar-actions">{window.agentflowDesktop
             ? <button className="af-primary af-upload" onClick={() => void uploadFromDesktop()}><Upload size={16} /> 批量导入</button>
             : <label className="af-primary af-upload"><Upload size={16} /> 批量导入<input type="file" multiple accept=".pdf,.docx,.txt" onChange={e => { if (e.target.files?.length) void uploadFiles(e.target.files); e.target.value = '' }} /></label>}</div></div>

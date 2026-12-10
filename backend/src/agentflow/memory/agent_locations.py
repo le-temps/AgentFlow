@@ -110,11 +110,21 @@ def _claude() -> AgentLocation:
 
 def _workbuddy() -> AgentLocation:
     explicit = _explicit("workbuddy", ("AGENTFLOW_WORKBUDDY_DIR",))
-    candidates = [ROOT / ".workbuddy", Path.home() / ".workbuddy"]
+    candidates = [Path.home() / ".workbuddy"]
     data_dir, found = _resolve(explicit, candidates)
     return AgentLocation("workbuddy", "WorkBuddy", data_dir, found,
                          ("memory/",),
                          "AGENTFLOW_WORKBUDDY_DIR", shutil.which("workbuddy"))
+
+
+def _doubao() -> AgentLocation:
+    explicit = _explicit("doubao", ("AGENTFLOW_DOUBAO_DIR",))
+    candidates = [Path(os.getenv("APPDATA", "")) / "Doubao",
+                  Path(os.getenv("LOCALAPPDATA", "")) / "Doubao"]
+    data_dir, found = _resolve(explicit, candidates)
+    return AgentLocation("doubao", "豆包", data_dir, found,
+                         (),
+                         "AGENTFLOW_DOUBAO_DIR", shutil.which("doubao"))
 
 
 def _agentflow() -> AgentLocation:
@@ -126,7 +136,7 @@ def _agentflow() -> AgentLocation:
 
 
 def discover() -> dict[str, AgentLocation]:
-    return {loc.agent: loc for loc in (_codex(), _claude(), _workbuddy(), _agentflow())}
+    return {loc.agent: loc for loc in (_codex(), _claude(), _workbuddy(), _doubao(), _agentflow())}
 
 
 def locations_report() -> list[dict]:

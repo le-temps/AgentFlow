@@ -1,0 +1,146 @@
+"""Unified external-agent registry for delegation.
+
+Four agents: codex and claude are local CLIs; workbuddy and doubao (豆包) are
+desktop GUIs driven through computer-use. Each agent reports its capability,
+resolved local data directory, and whether it is reachable right now, so
+AgentFlow both knows what each agent can do and can dispatch work to it.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class AgentSpec:
+    name: str
+    label: str
+    kind: str            # "cli" | "computer_use"
+    description: str     # what it can do
+    window_title: str    # window title fragment for computer-use focus
+    location_env: str    # override env for its local data dir
+
+
+AGENTS: tuple[AgentSpec, ...] = (
+    AgentSpec("codex", "Codex", "cli",
+              "读写工作区代码、分析实现、审查与修改变更（只读沙箱）",
+              "", "AGENTFLOW_CODEX_HOME"),
+    AgentSpec("claude", "Claude Code", "cli",
+              "读写工作区代码、分析、规划与实现（只读工具）",
+              "", "AGENTFLOW_CLAUDE_HOME"),
+    AgentSpec("workbuddy", "WorkBuddy", "computer_use",
+              "任务委派与工作流编排（GUI 交互）",
+              "workbuddy", "AGENTFLOW_WORKBUDDY_DIR"),
+    AgentSpec("doubao", "豆包", "computer_use",
+              "通用对话、写作、文案与综合任务（GUI 交互）",
+              "豆包", "AGENTFLOW_DOUBAO_DIR"),
+)
+
+_BY_NAME = {spec.name: spec for spec in AGENTS}
+
+
+def list_agents() -> list[dict]:
+    """Return each agent's capability + current reachability (dynamic self-report)."""
+    from agentflow.memory import agent_locations
+    locations = agent_locations.discover()
+    out = []
+    for spec in AGENTS:
+        loc = locations.get(spec.name)
+        out.append({
+            "name": spec.name,
+            "label": spec.label,
+            "kind": spec.kind,
+            "description": spec.description,
+            "data_dir": str(loc.data_dir) if loc else "",
+            "found": bool(loc and loc.found),
+            "reachable": _reachable(spec),
+            "window_title": spec.window_title or None,
+        })
+    return out
+
+
+def _reachable(spec: AgentSpec) -> bool:
+    if spec.kind == "cli":
+        from agentflow.delegation import external_agents
+        return spec.name in external_agents.available()
+    if not spec.window_title:
+        return False
+    try:
+        from agentflow.infra import computer_use
+        if not computer_use.enabled():
+            return False
+        for window in computer_use.list_windows():
+            if spec.window_title.lower() in window["title"].lower():
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def delegate(agent: str, task: str, task_id: str | None = None,
+             source_root=None, timeout: int = 180) -> str:
+    """Dispatch a task to one agent by its kind (CLI or computer-use)."""
+    spec = _BY_NAME.get(agent)
+    if spec is None:
+        raise ValueError(f"Unknown agent: {agent} (available: {', '.join(_BY_NAME)})")
+    if not task.strip():
+        raise ValueError("Agent task must not be empty")
+    if spec.kind == "cli":
+        from agentflow.delegation import external_agents
+        if agent == "codex":
+            return external_agents.run_codex(task_id or "", task,
+                                             timeout=timeout, source_root=source_root)
+        return external_agents.run_claude(task_id or "", task,
+                                          timeout=timeout, source_root=source_root)
+    return _delegate_computer_use(spec, task)
+
+
+def _delegate_computer_use(spec: AgentSpec, task: str) -> str:
+    """Drive a desktop agent via computer-use: focus window, type task, submit."""
+    from agentflow.infra import computer_use
+    if not computer_use.enabled():
+        raise RuntimeError("Computer use is only available on Windows")
+    computer_use.focus_window(spec.window_title)
+    computer_use.type_text(task)
+    computer_use.press_key("enter")
+    import time
+    time.sleep(3)
+    shot = computer_use.screenshot()
+    return (f"任务已通过 computer-use 输入到 {spec.label} 窗口并提交。"
+            f"窗口截图：{shot['path']}（请通过截图/视觉确认结果，或再次截屏读取回复）。")
+
+
+def decompose_and_delegate(task: str, task_id: str | None = None,
+                           source_root=None) -> dict:
+    """Split a complex task into subtasks and route each to the best agent."""
+    agents = list_agents()
+    catalog = "\n".join(f"- {a['name']}（{a['label']}）: {a['description']}"
+                        for a in agents if a["reachable"])
+    if not catalog:
+        raise RuntimeError("No external agent is currently reachable")
+    from agentflow.runtime import gateway
+    prompt = (
+        "你是任务拆分与委派协调器。把下面的复杂任务拆成 1-4 个子任务，"
+        "每个子任务分配给最合适的一个智能体（名字用 name，不用 label）。\n"
+        f"可用智能体：\n{catalog}\n"
+        '只返回 JSON 数组：[{"agent":"codex|claude|workbuddy|doubao","subtask":"..."}]，'
+        "不要输出其他内容。\n任务：" + task
+    )
+    try:
+        raw = gateway.model(prompt).strip().removeprefix("```json").removesuffix("```").strip()
+        plan = json.loads(raw)
+    except Exception as exc:
+        raise RuntimeError(f"任务拆分失败：{exc}") from exc
+    if not isinstance(plan, list) or not all(isinstance(item, dict) and item.get("subtask") for item in plan):
+        raise RuntimeError("任务拆分返回了无效的计划")
+    results = []
+    for item in plan:
+        try:
+            result = delegate(item["agent"], item["subtask"], task_id, source_root)
+            results.append({"agent": item["agent"], "subtask": item["subtask"],
+                            "result": result, "ok": True})
+        except Exception as exc:  # noqa: BLE001  one failing subtask must not kill the rest
+            results.append({"agent": item["agent"], "subtask": item["subtask"],
+                            "error": str(exc), "ok": False})
+    return {"plan": plan, "results": results}

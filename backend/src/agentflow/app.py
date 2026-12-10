@@ -445,6 +445,12 @@ def set_agent_locations(data: dict):
     return agent_memory.agent_locations.set_overrides(data)
 
 
+@app.get("/api/agents")
+def external_agents_list():
+    from agentflow.delegation import agents as agent_registry
+    return {"agents": agent_registry.list_agents()}
+
+
 @app.post("/api/agent-activity/sync")
 def sync_agent_activity():
     activities, _ = agent_memory.collect()

@@ -14,7 +14,7 @@ from agentflow.adapters import mcp_client, web
 
 from agentflow.collaboration import team
 
-from agentflow.delegation import external_agents, work_orders, worker_jobs
+from agentflow.delegation import agents, external_agents, work_orders, worker_jobs
 
 from agentflow.infra import context, fs, sandbox, shell, skill_catalog, workspace
 
@@ -214,6 +214,30 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
             "agent": {"type": "string", "description": "Registered agent name"},
             "task": {"type": "string", "description": "Focused task instructions"}},
             "required": ["agent", "task"], "additionalProperties": False}, delegate))
+
+    def delegate_external(args):
+        return agents.delegate(args["agent"], args["task"], task_id)
+
+    def decompose_task(args):
+        return agents.decompose_and_delegate(args["task"], task_id)
+
+    registry.register(python_harness.Tool(
+        "list_external_agents", "List external agents (豆包/WorkBuddy/Codex/Claude) with their "
+        "capabilities, local data dirs and current reachability",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        lambda _args: agents.list_agents()))
+    registry.register(python_harness.Tool(
+        "delegate_external", "Dispatch a task to an external agent (codex/claude via CLI; "
+        "workbuddy/doubao via computer-use)",
+        {"type": "object", "properties": {
+            "agent": {"type": "string", "description": "codex|claude|workbuddy|doubao"},
+            "task": {"type": "string"}},
+         "required": ["agent", "task"], "additionalProperties": False}, delegate_external))
+    registry.register(python_harness.Tool(
+        "decompose_and_delegate", "Split a complex task into subtasks and route each to the "
+        "most suitable external agent",
+        {"type": "object", "properties": {"task": {"type": "string"}},
+         "required": ["task"], "additionalProperties": False}, decompose_task))
     def delegate_work(args):
         from agentflow.infra import digital_humans
         profile = next((item for item in digital_humans.PROFILES if item.name == args["agent"]), None)
