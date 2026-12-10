@@ -25,7 +25,6 @@ from agentflow.runtime.gateway import model
 
 _running = set()
 _lock = threading.Lock()
-_dsh_worker_wakeup = None
 _cancel_tokens: dict[str, "cancellation.CancellationToken"] = {}
 
 
@@ -143,7 +142,6 @@ def launch(task_id):
 
 def _worker_finished(task_id, job_id):
     """Feed a finished background job back into its personal-agent conversation."""
-    dsh_wakeup = None
     with _lock:
         task = store.one("SELECT route,cancel_requested FROM tasks WHERE id=?", (task_id,))
         if not task or task["route"] != "agent" or task["cancel_requested"]:
@@ -155,11 +153,7 @@ def _worker_finished(task_id, job_id):
                            "status": job["status"], "result": job["result"],
                            "error": job["error"]}, ensure_ascii=False)
         message_id = store.new_id()
-        if store.one("SELECT id FROM dsh_sessions WHERE id=?", (task_id,)):
-            store.run("INSERT INTO messages(id,task_id,role,body) VALUES(?,?,'worker',?)",
-                      (message_id, task_id, body))
-            dsh_wakeup = _dsh_worker_wakeup
-        elif task_id in _running:
+        if task_id in _running:
             store.run("INSERT INTO pending_messages(id,task_id,body,mode,role) "
                       "VALUES(?,?,?,'agent','worker')", (message_id, task_id, body))
         else:
@@ -169,8 +163,6 @@ def _worker_finished(task_id, job_id):
             _running.add(task_id)
             threading.Thread(target=_work, args=(task_id,), daemon=True).start()
     emit(task_id, "worker_result_delivered", job_id=job_id, message_id=message_id)
-    if dsh_wakeup is not None:
-        dsh_wakeup(task_id)
 
 
 def _context_messages(item):

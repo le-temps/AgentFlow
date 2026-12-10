@@ -116,17 +116,6 @@ def init():
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
           tool TEXT NOT NULL, effect TEXT NOT NULL, arguments TEXT NOT NULL,
           decision TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-        CREATE TABLE IF NOT EXISTS dsh_sessions (
-          id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
-          updated_at REAL NOT NULL);
-        CREATE TABLE IF NOT EXISTS dsh_session_events (
-          session_id TEXT NOT NULL REFERENCES dsh_sessions(id) ON DELETE CASCADE,
-          seq INTEGER NOT NULL, type TEXT NOT NULL, time REAL NOT NULL, data TEXT NOT NULL,
-          PRIMARY KEY(session_id,seq));
-        CREATE TABLE IF NOT EXISTS dsh_prompts (
-          id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES dsh_sessions(id) ON DELETE CASCADE,
-          body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS user_questions (
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
           questions TEXT NOT NULL, answers TEXT,

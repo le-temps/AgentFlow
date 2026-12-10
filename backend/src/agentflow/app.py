@@ -6,17 +6,14 @@ import threading
 import uuid
 import zipfile
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from agentflow import engine
-
-from agentflow.adapters import dsh_bridge, dsh_client_modules, dsh_host
 
 from agentflow.delegation import worker_jobs
 
@@ -58,7 +55,6 @@ async def lifespan(_app):
               "WHERE status IN ('queued','running')")
     store.run("UPDATE document_imports SET status='interrupted',error='服务重启，导入中断' "
               "WHERE status='pending'")
-    dsh.load_sessions()
     scheduler = asyncio.create_task(_run_schedules())
     try:
         yield
@@ -72,17 +68,7 @@ async def lifespan(_app):
 
 app = FastAPI(title="AgentFlow", version="0.1.0", lifespan=lifespan)
 
-dsh = dsh_host.DshHost(cwd=str(Path.cwd()))
-dsh._run_prompt = dsh_bridge.make_run_prompt(dsh, python_harness)
-dsh._run_worker = dsh._run_prompt
-dsh._build_tools = lambda session_id: engine._personal_tools(session_id, "public")
-engine._dsh_worker_wakeup = dsh.schedule_worker_result
 _OWN_WEB = Path(__file__).resolve().parents[3] / "frontend" / "dist"
-_DSH_DIST = os.getenv("AGENTFLOW_DSH_DIST") or str(dsh_client_modules.DSH_ROOT / "apps" / "web" / "dist")
-_SERVING_DSH = bool(_DSH_DIST) and Path(_DSH_DIST).is_dir()
-WEB = Path(_DSH_DIST) if _SERVING_DSH else _OWN_WEB
-if (WEB / "assets").exists():
-    app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")
 if (_OWN_WEB / "assets").exists():
     app.mount("/agentflow/assets", StaticFiles(directory=_OWN_WEB / "assets"), name="agentflow-assets")
 
@@ -150,25 +136,10 @@ class RerouteInput(BaseModel):
 
 @app.get("/")
 def index():
-    if not (WEB / "index.html").exists():
-        raise HTTPException(503, "Frontend not built. Run scripts/start.py")
-    if _SERVING_DSH:
-        html = (WEB / "index.html").read_text(encoding="utf-8")
-        graph = dsh_client_modules.compose_graph()
-        html = dsh_client_modules.inject_manifest(html, graph)
-        return HTMLResponse(html)
-    return FileResponse(WEB / "index.html")
-
-
-@app.get("/agentflow/")
-def agentflow_panel():
-    """Render the existing AgentFlow workspace inside DSH's central panel."""
     index_path = _OWN_WEB / "index.html"
     if not index_path.is_file():
         raise HTTPException(503, "AgentFlow frontend not built. Run npm run build in frontend/")
-    html = index_path.read_text(encoding="utf-8").replace('"/assets/', '"/agentflow/assets/')
-    compact = "<style>.af-rail{display:none!important}.af-frame{width:100%}</style>"
-    return HTMLResponse(html.replace("</head>", compact + "</head>"))
+    return HTMLResponse(index_path.read_text(encoding="utf-8").replace('"/assets/', '"/agentflow/assets/'))
 
 
 @app.get("/desktop/")
@@ -181,39 +152,15 @@ def desktop_workspace():
     return HTMLResponse(html)
 
 
-@app.get("/plugins/")
-def serve_combo(request: Request):
-    if not _SERVING_DSH:
-        raise HTTPException(404)
-    source = request.url.query.split("&rev=", 1)[0].lstrip("?")
-    if not source.endswith("/client.js"):
-        raise HTTPException(404)
-    path = dsh_client_modules.bundle_path(source[:-len("/client.js")])
-    if path is None:
-        raise HTTPException(404)
-    return FileResponse(path, media_type="text/javascript")
-
-
-@app.get("/plugins/{pkg_path:path}")
-def serve_bundle(pkg_path: str):
-    if not _SERVING_DSH or "/" not in pkg_path:
-        raise HTTPException(404)
-    pkg_name, file_name = pkg_path.rsplit("/", 1)
-    path = dsh_client_modules.bundle_path(pkg_name, file_name)
-    if path is None:
-        raise HTTPException(404)
-    return FileResponse(path, media_type="text/javascript")
-
-
 @app.get("/favicon.svg")
 def favicon():
-    path = WEB / "favicon.svg"
+    path = _OWN_WEB / "favicon.svg"
     return FileResponse(path) if path.exists() else HTTPException(404)
 
 
 @app.get("/manifest.webmanifest")
 def manifest():
-    path = WEB / "manifest.webmanifest"
+    path = _OWN_WEB / "manifest.webmanifest"
     return FileResponse(path) if path.exists() else HTTPException(404)
 
 
@@ -544,7 +491,6 @@ def delete_task(task_id: str):
     with store.db() as connection:
         connection.execute("DELETE FROM feishu_chats WHERE task_id=?", (task_id,))
         connection.execute("DELETE FROM tasks WHERE id=?", (task_id,))
-    dsh.forget_session(task_id)
     return {"ok": True}
 
 
@@ -842,98 +788,3 @@ def message(task_id: str, data: Goal):
         return engine.receive_message(task_id, data.goal, data.mode)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-
-
-@app.post("/api")
-async def dsh_rpc(request: Request):
-    body = await request.json()
-    result = dsh.dispatch(str(body.get("method") or ""), body.get("payload"))
-    return {"type": "server-response", "rpcId": body.get("rpcId"), "result": result}
-
-
-@app.post("/api/{namespace}/{method}")
-async def dsh_gateway_rpc(namespace: str, method: str, request: Request):
-    """DSH's browser carrier posts each Remote method at /api/<namespace>/<method>."""
-    body = await request.json()
-    args = (body.get("payload") or {}).get("args") or {}
-    payload = args.get("request", args) if isinstance(args, dict) else args
-    result = dsh.dispatch(f"{namespace}.{method}", payload)
-    return {"type": "server-response", "rpcId": body.get("rpcId"), "result": result}
-
-
-class _WsBridge:
-    """Give the thread-based DshHost a sync `send_text` over an async WebSocket."""
-
-    def __init__(self, ws: WebSocket, loop):
-        self._ws = ws
-        self._loop = loop
-
-    def send_text(self, text: str) -> None:
-        asyncio.run_coroutine_threadsafe(self._ws.send_text(text), self._loop)
-
-
-@app.websocket("/api/events.mux")
-async def dsh_mux(ws: WebSocket):
-    await ws.accept()
-    bridge = _WsBridge(ws, asyncio.get_running_loop())
-    dsh.subscribe(bridge)
-    try:
-        while True:
-            await ws.receive_text()
-    except Exception:
-        pass
-    finally:
-        dsh.unsubscribe(bridge)
-
-
-@app.websocket("/api/remote.mux")
-async def dsh_remote_mux(ws: WebSocket):
-    """Answer DSH's multiplexed stream handshake and opening snapshots."""
-    await ws.accept()
-    bridge = _WsBridge(ws, asyncio.get_running_loop())
-    registered_streams: list[str] = []
-    try:
-        while True:
-            try:
-                frame = await ws.receive_json()
-            except Exception:
-                break
-            if frame.get("type") != "open":
-                continue
-            stream_id = frame.get("streamId")
-            endpoint = frame.get("endpoint")
-            if not isinstance(stream_id, str) or not stream_id:
-                continue
-            if endpoint == "$events":
-                client_id = dsh.register_remote_client(stream_id, bridge)
-                registered_streams.append(stream_id)
-                value = {"type": "ready", "clientId": client_id,
-                         "host": {"home": str(Path.home())}}
-            elif endpoint == "workspace/follow":
-                now = datetime.now(timezone.utc).isoformat()
-                workspace = {"workspaceId": "agentflow", "path": str(Path.cwd()),
-                             "title": "AgentFlow", "sessionIds": list(dsh.sessions),
-                             "createdAt": now, "updatedAt": now}
-                value = {"type": "baseline", "value": {"items": [workspace],
-                         "archivedSessionIds": [], "pinnedSessionIds": []}}
-            elif endpoint == "session/control":
-                value = {"type": "baseline", "value": {"projections": {}}}
-            else:
-                await ws.send_json({"type": "error", "streamId": stream_id,
-                                    "error": {"code": "gateway/not-found",
-                                              "message": f"Unsupported stream: {endpoint}", "details": {}}})
-                continue
-            await ws.send_json({"type": "item", "streamId": stream_id, "value": value})
-    finally:
-        for stream_id in registered_streams:
-            dsh.unregister_remote_client(stream_id)
-
-
-@app.websocket("/api/events.host")
-async def dsh_host_stream(ws: WebSocket):
-    await ws.accept()
-    try:
-        while True:
-            await ws.receive_text()
-    except Exception:
-        pass
