@@ -372,6 +372,15 @@ def get_document_original(doc_id: str):
                         filename=item["name"])
 
 
+@app.get("/api/documents/{doc_id}/chunk")
+def get_chunk_by_location(doc_id: str, location: str):
+    chunk = store.one("SELECT body, location FROM chunks WHERE document_id=? AND location=?",
+                      (doc_id, location))
+    if not chunk:
+        raise HTTPException(404)
+    return chunk
+
+
 @app.post("/api/documents")
 async def upload(file: UploadFile = File(...), folder_id: str | None = Form(None),
                  access_level: str = Form("public")):

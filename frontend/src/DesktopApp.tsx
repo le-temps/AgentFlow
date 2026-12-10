@@ -47,6 +47,21 @@ function highlightBody(body: string, excerpt: string) {
   return <>{body.slice(0, idx)}<mark className="af-doc-highlight">{body.slice(idx, idx + excerpt.length)}</mark>{body.slice(idx + excerpt.length)}</>
 }
 
+function renderAnswer(text: string, onCitation: (name: string, location: string) => void) {
+  const parts: React.ReactNode[] = []
+  const re = /\[([^,\]\n]+),\s*([^\]\n]+)\]/g
+  let last = 0
+  let key = 0
+  for (const match of text.matchAll(re)) {
+    const index = match.index ?? 0
+    if (index > last) parts.push(<ReactMarkdown key={key++} remarkPlugins={[remarkGfm]}>{text.slice(last, index)}</ReactMarkdown>)
+    parts.push(<button type="button" key={key++} className="af-citation" title="点击定位到原文" onClick={() => onCitation(match[1].trim(), match[2].trim())}>[{match[1].trim()}, {match[2].trim()}]</button>)
+    last = index + match[0].length
+  }
+  if (last < text.length) parts.push(<ReactMarkdown key={key++} remarkPlugins={[remarkGfm]}>{text.slice(last)}</ReactMarkdown>)
+  return parts
+}
+
 export default function DesktopApp() {
   const [view, setView] = useState<View>('tasks')
   const [inspector, setInspector] = useState<Inspector>('plan')
@@ -251,6 +266,14 @@ export default function DesktopApp() {
     try {
       const res = await api<{ document: { id: string; name: string; body: string; original_ext?: string | null }; sections: { id: string; level: number; title: string; path: string }[] }>(`/documents/${id}`)
       setViewingDoc({ id: res.document.id, name: res.document.name, body: res.document.body, original_ext: res.document.original_ext || null, sections: res.sections, focus })
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+  async function openCitation(name: string, location: string) {
+    const doc = documents.find(d => d.name === name)
+    if (!doc) return
+    try {
+      const res = await api<{ body: string; location: string }>(`/documents/${doc.id}/chunk?location=${encodeURIComponent(location)}`)
+      await viewDocument(doc.id, { location: res.location || location, excerpt: res.body })
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   function askText(title: string, value = '', multiline = false, onOk: (value: string) => void) {
@@ -496,10 +519,10 @@ export default function DesktopApp() {
                 </div>
               : <div className={`af-message assistant ${message.origin === 'proactive' ? 'proactive' : ''}`} key={message.id}>
                   {message.origin === 'proactive' && <div className="af-proactive-label"><Sparkles size={14} /> 主动更新</div>}
-                  <div className="af-bubble af-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.body}</ReactMarkdown></div>
+                  <div className="af-bubble af-markdown">{renderAnswer(message.body, openCitation)}</div>
                 </div>)}
             {turns.slice(renderedTurns).map((turn, index) => <TurnTrace key={`extra-turn-${index}`} events={turn} />)}
-            {!task.result && liveDraft && <div className="af-message assistant"><div className="af-bubble af-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{liveDraft}</ReactMarkdown></div><button className="af-stop" title="停止生成" onClick={() => void run(() => api(`/tasks/${task.id}/pause`, { method: 'POST' }))}><Square size={14} /> 停止</button></div>}
+            {!task.result && liveDraft && <div className="af-message assistant"><div className="af-bubble af-markdown">{renderAnswer(liveDraft, openCitation)}</div><button className="af-stop" title="停止生成" onClick={() => void run(() => api(`/tasks/${task.id}/pause`, { method: 'POST' }))}><Square size={14} /> 停止</button></div>}
             {!task.result && !liveDraft && ['queued', 'running', 'waiting_approval'].includes(task.status) && <div className="af-working"><span className="af-pulse" />{task.status === 'waiting_approval' ? '等待你确认执行计划' : '正在思考…'}{task.status === 'running' && <button className="af-stop" title="停止" onClick={() => void run(() => api(`/tasks/${task.id}/pause`, { method: 'POST' }))}><Square size={14} /> 停止</button>}</div>}
           </div>}
           {task && pendingQuestions && <QuestionCard key={pendingQuestions.id} pending={pendingQuestions} busy={busy} onAnswer={answerQuestions} />}
