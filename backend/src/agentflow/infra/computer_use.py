@@ -179,9 +179,24 @@ def read_window_text(title: str) -> str:
     return "\n".join(unique)
 
 
+def _click_input_box(title: str) -> None:
+    """Click the chat input box (bottom-center of the window) to give it keyboard focus.
+
+    Focusing the window alone often leaves the in-app input unfocused for Electron
+    apps; a click on the input area fixes that before pasting.
+    """
+    info = focus_window(title, raise_window=False)
+    rect = win32gui.GetWindowRect(info["hwnd"])
+    cx = (rect[0] + rect[2]) // 2
+    cy = rect[3] - 80  # chat input is usually near the window bottom
+    _click_at(cx, cy, "left", double=False)
+    time.sleep(0.3)
+
+
 def send_to_window(title: str, text: str) -> dict:
-    """Focus a window, type text, and submit it (multi-round send primitive)."""
+    """Focus a window, click its input box, type text, and submit."""
     focus_window(title)
+    _click_input_box(title)
     type_text(text)
     return press_key("enter")
 
