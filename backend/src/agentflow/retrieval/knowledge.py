@@ -291,9 +291,11 @@ def _rerank(query: str, documents: list[str], top_n: int | None = None):
 
 
 # ---------------------------------------------------------------- indexing
-def add_document(folder_id, name, content, access_level="public"):
+def add_document(folder_id, name, content, access_level="public", on_progress=None):
     if access_level not in ACCESS_LEVELS:
         access_level = "public"
+    if on_progress:
+        on_progress("解析文档结构")
     parts = parse(name, content)
     body = "\n".join(text for _, text in parts)
     if not body.strip():
@@ -309,6 +311,8 @@ def add_document(folder_id, name, content, access_level="public"):
     if existing:
         return existing["id"]
     doc_id = store.new_id()
+    if on_progress:
+        on_progress("切块与分词")
     chunk_rows = []
     heading_stack: list[tuple[int, str]] = []
     for location, text in parts:
@@ -326,6 +330,8 @@ def add_document(folder_id, name, content, access_level="public"):
                       "heading_level,heading_path) VALUES(?,?,?,?,?,?,?,?,?,?)", row)
     # Batch embedding (one API call), best-effort.
     if embeddings_available() and chunk_rows:
+        if on_progress:
+            on_progress("生成向量")
         try:
             vecs = _embed([r[3] for r in chunk_rows])
             with store.db() as c:
@@ -411,7 +417,8 @@ def _adjacent(hits: list[dict], limit: int) -> list[dict]:
 def _neighbors(document_id: str, start: int) -> list[dict]:
     rows = store.rows(
         """SELECT c.id,d.id AS document_id,d.name AS document,c.location,c.body,
-                  c.heading,c.start,c.end,c.heading_level,c.heading_path
+                  c.heading,c.start,c.end,c.heading_level,c.heading_path,
+                  0.0 AS rank
            FROM chunks c JOIN documents d ON d.id=c.document_id
            WHERE c.document_id=? AND c.start != ?
            ORDER BY abs(c.start - ?) LIMIT 2""", (document_id, start, start))

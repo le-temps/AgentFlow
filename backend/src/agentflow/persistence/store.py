@@ -59,7 +59,7 @@ def init():
         CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
         CREATE TABLE IF NOT EXISTS document_imports (
           id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-          document_id TEXT, error TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+          document_id TEXT, error TEXT, progress TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS tasks (
           id TEXT PRIMARY KEY, goal TEXT NOT NULL, status TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '[]',
           result TEXT NOT NULL DEFAULT '', cursor INTEGER NOT NULL DEFAULT 0,
@@ -207,6 +207,9 @@ def init():
                           ("heading_path", "TEXT NOT NULL DEFAULT ''")):
             if name not in chunk_columns:
                 c.execute(f"ALTER TABLE chunks ADD COLUMN {name} {ddl}")
+        import_columns = {row["name"] for row in c.execute("PRAGMA table_info(document_imports)")}
+        if "progress" not in import_columns:
+            c.execute("ALTER TABLE document_imports ADD COLUMN progress TEXT")
         # Existing P0 databases must remain readable after adding the approval fields.
         columns = {row["name"] for row in c.execute("PRAGMA table_info(tasks)")}
         schedule_columns = {row["name"] for row in c.execute("PRAGMA table_info(schedules)")}
@@ -283,6 +286,10 @@ def create_import(name: str) -> str:
 def set_import_status(import_id: str, status: str, document_id=None, error=None) -> None:
     run("UPDATE document_imports SET status=?,document_id=?,error=? WHERE id=?",
         (status, document_id, error, import_id))
+
+
+def set_import_progress(import_id: str, progress: str) -> None:
+    run("UPDATE document_imports SET progress=? WHERE id=?", (progress, import_id))
 
 
 def list_imports(limit: int = 50):
