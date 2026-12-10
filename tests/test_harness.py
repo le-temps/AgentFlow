@@ -73,24 +73,28 @@ class HarnessTest(unittest.TestCase):
 
     def test_document_request_dispatches_knowledge_worker(self):
         knowledge.add_document(None, "facts.txt", b"Budget is 100 yuan")
-        answers = iter([json.dumps({"route": "knowledge", "reason": "需要上传资料"}),
-                        json.dumps(["Find Budget"]), "100 yuan [facts.txt, text, char 1]",
+        answers = iter([json.dumps(["Find Budget"]), "100 yuan [facts.txt, text, char 1]",
                         json.dumps({"approved": True, "reason": "supported", "revision": "",
                                     "follow_up_query": ""})])
         with patch.object(engine, "model", side_effect=lambda _prompt, **_kwargs: next(answers)), patch.object(
                 engine, "launch", side_effect=engine._work):
-            task_id = engine.create("根据上传的 facts.txt，预算是多少？", mode="auto")
+            task_id = engine.create("根据上传的 facts.txt，预算是多少？", mode="task")
         item = store.task(task_id)
         self.assertEqual(item["route"], "knowledge")
         self.assertIn("100 yuan", item["result"])
         self.assertTrue(store.rows("SELECT id FROM events WHERE task_id=? AND kind='worker_dispatched'",
                                    (task_id,)))
 
-    def test_router_failure_defaults_to_agent_without_claiming_knowledge(self):
-        self.assertEqual(harness.decide("auto", [{"role": "user", "body": "你好"}],
-                                        lambda _: (_ for _ in ()).throw(RuntimeError())).route, "agent")
-        self.assertEqual(harness.decide("auto", [{"role": "user", "body": "根据上传的文件总结"}],
-                                        lambda _: (_ for _ in ()).throw(RuntimeError())).route, "knowledge")
+    def test_auto_routes_to_personal_agent_and_task_to_knowledge(self):
+        # auto no longer does a model round-trip to pick agent vs knowledge: it
+        # always hands the turn to the personal agent, which invokes the
+        # rag/grep/knowledge sub-agents as needed.
+        throwing = lambda _: (_ for _ in ()).throw(RuntimeError())
+        self.assertEqual(harness.decide("auto", [{"role": "user", "body": "你好"}], throwing).route, "agent")
+        self.assertEqual(harness.decide("auto", [{"role": "user", "body": "根据上传的文件总结"}], throwing).route, "agent")
+        self.assertEqual(harness.decide("task", [{"role": "user", "body": "总结"}], throwing).route, "knowledge")
+        self.assertEqual(harness.decide("chat", [{"role": "user", "body": "闲聊"}], throwing).route, "chat")
+        self.assertEqual(harness.decide("agent", [{"role": "user", "body": "写代码"}], throwing).route, "agent")
 
     def test_personal_agent_can_start_and_read_background_worker(self):
         store.run("INSERT INTO tasks(id,goal,status) VALUES('parent','test','completed')")

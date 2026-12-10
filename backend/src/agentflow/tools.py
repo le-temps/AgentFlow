@@ -101,6 +101,18 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
                          prompt,
                          lambda p, **kw: model(p, model_name=task_model_name, **kw),
                          lambda q: knowledge.search(q, clearance=clearance)))
+
+    def _rag_retrieve(prompt, **_kw):
+        hits = knowledge.search(prompt, clearance=clearance)
+        if not hits:
+            return "知识库中没有检索到相关证据。"
+        return "\n".join(f'[{h["document"]}, {h["location"]}] {h["body"][:400]}' for h in hits)
+
+    workers.register("rag", "Search the uploaded knowledge base and return the top relevant evidence "
+                     "with [document, location] citations (retrieval only, no synthesis)", _rag_retrieve)
+    workers.register("grep", "Search workspace files with a ripgrep regex and return matches grouped by file "
+                     "(pass the regex pattern as the task, e.g. 'def main')",
+                     lambda prompt: fs.grep_text(prompt, root=root))
     from agentflow.infra import digital_humans
     digital_humans.register_profiles(workers, task_model_name, context.build_context(root))
     configured = external_agents.enabled_names()

@@ -229,8 +229,7 @@ def _work(task_id):
             _cancel_tokens[task_id] = token
         item = store.task(task_id)
         emit(task_id, "turn_started", message_count=len(item["messages"]))
-        decision = harness.decide(item.get("mode") or "task", _context_messages(item),
-                                  lambda prompt: invoke(task_id, "router", prompt, cancel_token=token).output)
+        decision = harness.decide(item.get("mode") or "task", _context_messages(item))
         store.run("UPDATE tasks SET route=? WHERE id=?", (decision.route, task_id))
         emit(task_id, "route_selected", route=decision.route, reason=decision.reason)
         if decision.route == "agent":

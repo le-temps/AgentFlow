@@ -1,12 +1,13 @@
-"""Route a user turn to the personal agent or the document worker.
+"""Route a user turn to the personal agent, the document worker, or direct chat.
 
-The router only selects registered capabilities. It cannot grant new tools or
-permissions through model output.
+Only deterministic, capability-bound routing lives here: explicit modes map to
+their fixed route, and the default "auto" mode always delegates to the personal
+agent. The agent decides at run time whether to search the knowledge base via
+the rag/grep/knowledge sub-agents — there is no up-front agent-vs-knowledge
+model round-trip.
 """
 
-import json
 from dataclasses import dataclass
-from typing import Callable
 
 
 @dataclass(frozen=True)
@@ -15,25 +16,7 @@ class Decision:
     reason: str
 
 
-def _json_object(text: str) -> dict:
-    value = text.strip()
-    if value.startswith("```json"):
-        value = value[7:]
-    elif value.startswith("```"):
-        value = value[3:]
-    if value.endswith("```"):
-        value = value[:-3]
-    return json.loads(value.strip())
-
-
-def _fallback(latest: str) -> Decision:
-    markers = ("知识库", "上传的", "上传过", "我提供的文件", "文档中", "资料中", "附件中",
-               "根据文件", "引用资料", "cite the document", "uploaded document")
-    route = "knowledge" if any(word in latest.lower() for word in markers) else "agent"
-    return Decision(route, "规则兜底：明确提到本地资料" if route == "knowledge" else "规则兜底：个人 Agent")
-
-
-def decide(mode: str, messages: list[dict], model_call: Callable[[str], str]) -> Decision:
+def decide(mode: str, messages: list[dict] | None = None, model_call=None) -> Decision:
     if mode == "chat":
         return Decision("chat", "用户选择直接对话")
     if mode == "task":
@@ -42,26 +25,10 @@ def decide(mode: str, messages: list[dict], model_call: Callable[[str], str]) ->
         return Decision("agent", "用户选择个人 Agent")
     if mode != "auto":
         raise ValueError(f"Unsupported mode: {mode}")
-    latest = next((m["body"] for m in reversed(messages) if m["role"] == "user"), "")
-    # Greetings have no tool requirement; avoid a second model round trip.
-    if latest.strip().lower().strip("!！。?？,， ") in {"你好", "您好", "嗨", "hi", "hello", "hey", "在吗"}:
-        return Decision("agent", "简单问候，由个人 Agent 直接回复")
-    recent = "\n".join(f'{m["role"]}: {m["body"][:500]}' for m in messages[-6:])
-    prompt = (
-        "You are the routing layer of a personal assistant. Choose exactly one available route. "
-        "agent: conversation, general Q&A, writing, brainstorming, research, coding, or actions not requiring uploaded files. "
-        "knowledge: the user explicitly wants analysis or citations from files uploaded to this workspace. "
-        "Do not infer that every factual question needs the knowledge base. "
-        'Return ONLY JSON: {"route":"agent|knowledge","reason":"brief Chinese reason"}.\n'
-        f"Recent conversation:\n{recent}"
-    )
-    try:
-        answer = _json_object(model_call(prompt))
-        if answer.get("route") not in {"agent", "knowledge"}:
-            raise ValueError("Router chose an unknown capability")
-        return Decision(answer["route"], str(answer.get("reason") or "模型路由"))
-    except Exception:
-        return _fallback(latest)
+    # auto: the personal agent handles everything, including delegating to the
+    # rag/grep/knowledge sub-agents when it needs retrieval. No model round-trip
+    # to pick agent vs knowledge up-front.
+    return Decision("agent", "自动模式统一交给个人 Agent（需要检索时自行调用 rag/grep/knowledge 子代理）")
 
 
 def conversation_prompt(messages: list[dict]) -> str:
