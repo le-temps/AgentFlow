@@ -221,6 +221,9 @@ def _fitz_markdown_parts(content: bytes) -> list[tuple[str, str]] | None:
             chunks = pymupdf4llm.to_markdown(str(pdf_path), write_images=False, page_chunks=True)
         except Exception:
             return None
+    if isinstance(chunks, str):
+        # page_chunks not honored (older pymupdf4llm): single markdown part.
+        return [("markdown", chunks.strip())] if chunks.strip() else None
     parts: list[tuple[str, str]] = []
     for i, chunk in enumerate(chunks or []):
         if isinstance(chunk, dict):
