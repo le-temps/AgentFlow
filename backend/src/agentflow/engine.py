@@ -247,10 +247,13 @@ def _work(task_id):
             try:
                 raw = invoke(task_id, "planner", "Return ONLY a JSON array of 2-4 actionable steps for this goal. "
                              f"Include research and a final deliverable. Conversation:\n{history}",
-                             cancel_token=token).output
+                             cancel_token=token,
+                             on_delta=lambda text: emit(task_id, "plan_delta", text=text)).output
                 plan = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
                 if not isinstance(plan, list) or not all(isinstance(x, str) for x in plan):
                     raise ValueError("Planner returned an invalid plan")
+            except python_harness.TurnCancelled:
+                raise
             except Exception as exc:
                 plan = [item["goal"], "核对知识库证据并说明缺失信息"]
                 emit(task_id, "degraded", agent="planner", reason=str(exc), route="local_search")
@@ -302,6 +305,8 @@ def _work(task_id):
                                  f'Conversation:\n{history}\nGoal: {item["goal"]}')
             draft = invoke(task_id, "writer", writer_prompt, cancel_token=token,
                            on_delta=lambda text: emit(task_id, "draft_delta", text=text)).output
+        except python_harness.TurnCancelled:
+            raise
         except Exception as exc:
             emit(task_id, "degraded", agent="writer", reason=str(exc), route="source_excerpts")
             draft = "模型不可用。" + source_excerpts(unique)
@@ -317,6 +322,8 @@ def _work(task_id):
             verdict = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
             if not isinstance(verdict, dict) or not isinstance(verdict.get("approved"), bool):
                 raise ValueError("Reviewer returned an invalid verdict")
+        except python_harness.TurnCancelled:
+            raise
         except Exception as exc:
             emit(task_id, "degraded", agent="reviewer", reason=str(exc), route="source_only")
             draft = source_excerpts(unique)
@@ -360,6 +367,8 @@ def _work(task_id):
                     if not revised:
                         draft = source_excerpts(unique + more)
                         revised = True
+                except python_harness.TurnCancelled:
+                    raise
                 except Exception as exc:
                     emit(task_id, "degraded", agent="revision", reason=str(exc), route="source_excerpts")
                     draft = source_excerpts(unique + more)
@@ -388,6 +397,9 @@ def _work(task_id):
                   (store.new_id(), task_id, result))
         emit(task_id, "completed", result=result)
         emit(task_id, "worker_completed", worker="knowledge")
+    except python_harness.TurnCancelled:
+        store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
+        emit(task_id, "paused", reason="cancelled")
     except Exception as exc:
         store.run("UPDATE tasks SET status='failed' WHERE id=?", (task_id,))
         emit(task_id, "failed", error=str(exc))
