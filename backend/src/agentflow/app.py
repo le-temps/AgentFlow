@@ -451,6 +451,13 @@ def external_agents_list():
     return {"agents": agent_registry.list_agents()}
 
 
+@app.put("/api/agents/enabled")
+def set_enabled_agents(data: dict):
+    from agentflow.delegation import agents as agent_registry
+    names = data.get("agents") if isinstance(data.get("agents"), list) else []
+    return {"enabled": agent_registry.set_enabled(names)}
+
+
 @app.post("/api/agent-activity/sync")
 def sync_agent_activity():
     activities, _ = agent_memory.collect()

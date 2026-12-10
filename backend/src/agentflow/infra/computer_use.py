@@ -83,7 +83,37 @@ def screenshot_window(title: str) -> dict:
 
 
 def ocr_text(image_path: str) -> str:
-    """OCR an image with PaddleOCR (best-effort), returning the recognized text."""
+    """OCR an image (RapidOCR first for speed, PaddleOCR fallback), returning the text."""
+    from functools import lru_cache
+
+    @lru_cache(maxsize=1)
+    def rapid_engine():
+        from rapidocr_onnxruntime import RapidOCR
+        return RapidOCR()
+
+    try:
+        from PIL import Image
+        img = Image.open(image_path)
+        if img.width > 1280:
+            ratio = 1280 / img.width
+            img = img.resize((1280, int(img.height * ratio)))
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            scaled = Path(directory) / "scaled.png"
+            img.save(scaled, "PNG")
+            try:
+                result, _ = rapid_engine()(str(scaled))
+                if result:
+                    return "\n".join(item[1] for item in result if item[1] and item[1].strip())
+            except Exception:
+                pass
+            return _paddle_ocr(str(scaled))
+    except Exception as exc:
+        return f"(OCR 失败: {exc})"
+
+
+def _paddle_ocr(image_path: str) -> str:
+    """PaddleOCR fallback for text recognition (slower, always available)."""
     import json
     import tempfile
     try:

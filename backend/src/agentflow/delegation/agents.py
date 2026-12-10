@@ -38,12 +38,31 @@ AGENTS: tuple[AgentSpec, ...] = (
 )
 
 _BY_NAME = {spec.name: spec for spec in AGENTS}
+_ENABLED_KEY = "enabled_agents"
+
+
+def enabled_names() -> list[str]:
+    """Persisted set of agents the user allows for delegation (default: all four)."""
+    from agentflow.persistence import store
+    value = store.setting_get(_ENABLED_KEY)
+    if isinstance(value, list):
+        return [n for n in value if n in _BY_NAME]
+    return [spec.name for spec in AGENTS]
+
+
+def set_enabled(names: list[str]) -> list[str]:
+    """Persist which agents are selectable for delegation (only known names kept)."""
+    cleaned = list(dict.fromkeys(n for n in names if n in _BY_NAME))
+    from agentflow.persistence import store
+    store.setting_set(_ENABLED_KEY, cleaned)
+    return cleaned
 
 
 def list_agents() -> list[dict]:
-    """Return each agent's capability + current reachability (dynamic self-report)."""
+    """Return each agent's capability + reachability + enabled toggle (dynamic self-report)."""
     from agentflow.memory import agent_locations
     locations = agent_locations.discover()
+    enabled = set(enabled_names())
     out = []
     for spec in AGENTS:
         loc = locations.get(spec.name)
@@ -55,6 +74,7 @@ def list_agents() -> list[dict]:
             "data_dir": str(loc.data_dir) if loc else "",
             "found": bool(loc and loc.found),
             "reachable": _reachable(spec),
+            "enabled": spec.name in enabled,
             "window_title": spec.window_title or None,
         })
     return out
@@ -84,6 +104,8 @@ def delegate(agent: str, task: str, task_id: str | None = None,
     spec = _BY_NAME.get(agent)
     if spec is None:
         raise ValueError(f"Unknown agent: {agent} (available: {', '.join(_BY_NAME)})")
+    if agent not in enabled_names():
+        raise ValueError(f"Agent {agent} is disabled for delegation")
     if not task.strip():
         raise ValueError("Agent task must not be empty")
     if spec.kind == "cli":
@@ -124,9 +146,9 @@ def decompose_and_delegate(task: str, task_id: str | None = None,
     """Split a complex task into subtasks and route each to the best agent."""
     agents = list_agents()
     catalog = "\n".join(f"- {a['name']}（{a['label']}）: {a['description']}"
-                        for a in agents if a["reachable"])
+                        for a in agents if a["reachable"] and a["enabled"])
     if not catalog:
-        raise RuntimeError("No external agent is currently reachable")
+        raise RuntimeError("No enabled external agent is currently reachable")
     from agentflow.runtime import gateway
     prompt = (
         "你是任务拆分与委派协调器。把下面的复杂任务拆成 1-4 个子任务，"

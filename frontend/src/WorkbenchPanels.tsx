@@ -266,12 +266,13 @@ export function AgentMemoryPanel() {
 
 
 type ExternalAgent = { name: string; label: string; kind: string; description: string;
-  data_dir: string; found: boolean; reachable: boolean; window_title: string | null }
+  data_dir: string; found: boolean; reachable: boolean; enabled: boolean; window_title: string | null }
 
 
 export function AgentsPanel() {
   const [agents, setAgents] = useState<ExternalAgent[]>([])
   const [error, setError] = useState('')
+  const [saved, setSaved] = useState(false)
 
   async function refresh() {
     setError('')
@@ -283,15 +284,26 @@ export function AgentsPanel() {
 
   useEffect(() => { void refresh() }, [])
 
+  async function toggle(name: string, enabled: boolean) {
+    const next = agents.map(a => a.name === name ? { ...a, enabled } : a)
+    setAgents(next)
+    setSaved(false)
+    try {
+      await api('/agents/enabled', json('PUT', { agents: next.filter(a => a.enabled).map(a => a.name) }))
+      setSaved(true)
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+
   return (
     <div className="af-panel-page af-plugin-page">
       <header>
-        <div><h1>智能体</h1><p>委派任务给本机外部智能体：豆包、WorkBuddy、Codex、Claude。对话里可用「委派」把活分给它们，或让 AgentFlow 拆分复杂任务后自动分发。</p></div>
+        <div><h1>智能体</h1><p>勾选启用可委派的外部智能体；只有启用的才会被「拆分任务」路由到。</p></div>
         <div className="af-panel-actions">
           <button className="af-plugin-refresh" onClick={() => void refresh()}><RefreshCw size={17} /> 刷新</button>
         </div>
       </header>
       {error && <p className="af-panel-error" role="alert">{error}</p>}
+      {saved && <p className="af-panel-error" role="status" style={{ color: 'var(--af-ok, #16a34a)' }}>已保存</p>}
       <div className="af-panel-card">
         {agents.map(agent => (
           <div className="af-plugin-row" key={agent.name}>
@@ -299,8 +311,12 @@ export function AgentsPanel() {
             <div className="af-plugin-copy">
               <strong>{agent.label} <span>{agent.reachable ? '✓ 可委派' : (agent.found ? '· 已发现（未运行）' : '✗ 未发现')}</span></strong>
               <p>{agent.description}</p>
-              <small>{agent.kind === 'cli' ? 'CLI 调用' : 'computer-use 调用'}{agent.window_title ? ` · 窗口：${agent.window_title}` : ''} · 数据：{agent.data_dir}</small>
+              <small>{agent.kind === 'cli' ? 'CLI 调用' : 'computer-use 调用'}{agent.window_title ? ` · 窗口：${agent.window_title}` : ''}</small>
             </div>
+            <label className="af-agent-toggle">
+              <input type="checkbox" checked={agent.enabled} onChange={e => void toggle(agent.name, e.target.checked)} />
+              <span>启用委派</span>
+            </label>
           </div>
         ))}
         {agents.length === 0 && !error && <p className="af-panel-empty">正在加载智能体…</p>}
