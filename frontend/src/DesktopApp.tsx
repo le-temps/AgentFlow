@@ -46,6 +46,7 @@ export default function DesktopApp() {
   const [inspector, setInspector] = useState<Inspector>('plan')
   const [conversationTab, setConversationTab] = useState<'conversation' | 'trace'>('conversation')
   const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [planOpen, setPlanOpen] = useState(true)
   const [mode, setMode] = useState<'auto' | 'agent' | 'chat' | 'task' | 'delegate'>('auto')
   const [viewport, setViewport] = useState(() => window.innerWidth)
   const [tasks, setTasks] = useState<TaskSummary[]>([])
@@ -450,6 +451,7 @@ export default function DesktopApp() {
           <div className="af-conversation-head"><div><h1>{task ? task.goal : selected ? tasks.find(entry => entry.id === selected)?.goal || '正在打开对话…' : '新对话'}</h1></div><div className="af-conversation-actions">{task && <span className={`af-status ${task.status}`}><span className="af-state-dot" />{statusText[task.status] || task.status}</span>}<button title={inspectorOpen ? '隐藏详情' : '显示详情'} onClick={() => setInspectorOpen(!inspectorOpen)}>{inspectorOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}</button></div></div>
           <div className="af-main-tabs"><button className={conversationTab === 'conversation' ? 'active' : ''} onClick={() => setConversationTab('conversation')}>对话</button><button className={conversationTab === 'trace' ? 'active' : ''} onClick={() => setConversationTab('trace')}>轨迹</button></div>
           {openingConversation ? <div className="af-conversation-loading" role="status">正在打开对话…</div> : conversationTab === 'trace' ? <TraceView events={events} /> : !task ? <div className="af-welcome"><div className="af-welcome-mark"><Sparkles size={28} /></div><h2>你的个人 Agent</h2></div> : <div className="af-conversation-scroll">
+            {task.plan.length > 0 && <div className="af-plan-banner"><button className="af-plan-banner-toggle" onClick={() => setPlanOpen(!planOpen)} aria-expanded={planOpen}><span className="af-plan-banner-label">执行计划 · {task.plan.length} 步</span><span className="af-plan-banner-progress">{Math.min(task.cursor + 1, task.plan.length)}/{task.plan.length}</span><ChevronDown size={13} className={planOpen ? 'open' : ''} /></button>{planOpen && <ol className="af-plan-banner-steps">{task.plan.map((step, i) => <li key={i} className={i < task.cursor ? 'done' : i === task.cursor ? 'current' : ''}><span>{i < task.cursor ? '✓' : i + 1}</span><p>{step}</p></li>)}</ol>}</div>}
             {messageRows.map(message => message.role === 'user'
               ? <div className="af-turn-block" key={message.id}>
                   <div className="af-message user"><div className="af-bubble">{message.body}</div></div>
