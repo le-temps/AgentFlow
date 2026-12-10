@@ -311,6 +311,11 @@ def add_document(folder_id, name, content, access_level="public", on_progress=No
     if existing:
         return existing["id"]
     doc_id = store.new_id()
+    # Save the original file verbatim so the reader can show the PDF/MD/TXT.
+    ext = Path(name).suffix.lower() or ".txt"
+    originals_dir = store.DB_PATH.parent / "originals"
+    originals_dir.mkdir(parents=True, exist_ok=True)
+    (originals_dir / f"{doc_id}{ext}").write_bytes(content)
     if on_progress:
         on_progress("切块与分词")
     heading_stack: list[tuple[int, str]] = []
@@ -348,9 +353,9 @@ def add_document(folder_id, name, content, access_level="public", on_progress=No
                            ch.heading_level, json.dumps(ch.heading_path, ensure_ascii=False),
                            section_id))
     with store.db() as c:
-        c.execute("INSERT INTO documents(id,folder_id,name,body,access_level,content_hash) "
-                  "VALUES(?,?,?,?,?,?)",
-                  (doc_id, folder_id, name, body, access_level, content_hash))
+        c.execute("INSERT INTO documents(id,folder_id,name,body,access_level,content_hash,original_ext) "
+                  "VALUES(?,?,?,?,?,?,?)",
+                  (doc_id, folder_id, name, body, access_level, content_hash, ext))
         for row in sections:
             c.execute("INSERT INTO sections(id,document_id,parent_id,level,title,path) "
                       "VALUES(?,?,?,?,?,?)", row)

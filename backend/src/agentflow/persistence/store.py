@@ -270,6 +270,8 @@ def init():
             c.execute("ALTER TABLE documents ADD COLUMN access_level TEXT NOT NULL DEFAULT 'public'")
         if "content_hash" not in doc_columns:
             c.execute("ALTER TABLE documents ADD COLUMN content_hash TEXT")
+        if "original_ext" not in doc_columns:
+            c.execute("ALTER TABLE documents ADD COLUMN original_ext TEXT")
         job_columns = {row["name"] for row in c.execute("PRAGMA table_info(worker_jobs)")}
         if "cancel_requested" not in job_columns:
             c.execute("ALTER TABLE worker_jobs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0")

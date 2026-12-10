@@ -41,6 +41,12 @@ function SectionTitle({ children, action }: { children: React.ReactNode; action?
   return <div className="af-section-title"><strong>{children}</strong>{action}</div>
 }
 
+function highlightBody(body: string, excerpt: string) {
+  const idx = excerpt ? body.indexOf(excerpt) : -1
+  if (idx < 0) return <>{body}</>
+  return <>{body.slice(0, idx)}<mark className="af-doc-highlight">{body.slice(idx, idx + excerpt.length)}</mark>{body.slice(idx + excerpt.length)}</>
+}
+
 export default function DesktopApp() {
   const [view, setView] = useState<View>('tasks')
   const [inspector, setInspector] = useState<Inspector>('plan')
@@ -84,7 +90,7 @@ export default function DesktopApp() {
   const [folderId, setFolderId] = useState('')
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [folderName, setFolderName] = useState('')
-  const [viewingDoc, setViewingDoc] = useState<{ id: string; name: string; body: string; sections: { id: string; level: number; title: string; path: string }[] } | null>(null)
+  const [viewingDoc, setViewingDoc] = useState<{ id: string; name: string; body: string; original_ext: string | null; sections: { id: string; level: number; title: string; path: string }[]; focus?: { location: string; excerpt: string } } | null>(null)
   const [ask, setAsk] = useState<{ title: string; value: string; multiline: boolean; confirm: boolean; onOk: (value: string) => void } | null>(null)
   const [goal, setGoal] = useState('')
   const [followUp, setFollowUp] = useState('')
@@ -126,6 +132,12 @@ export default function DesktopApp() {
     setCommandDialog(null)
   }
   useEffect(() => { void refreshList().catch(e => setError(errorMessage(e))) }, [refreshList])
+  useEffect(() => {
+    if (viewingDoc?.focus) {
+      const el = document.querySelector('.af-doc-highlight')
+      if (el) el.scrollIntoView({ block: 'center' })
+    }
+  }, [viewingDoc])
   useEffect(() => { void api<{ current: string; choices: string[] }>('/models').then(result => {
     setModelName(result.current); setModelChoices(result.choices)
   }).catch(e => setError(errorMessage(e))) }, [])
@@ -235,10 +247,10 @@ export default function DesktopApp() {
       setCreatingFolder(false)
     })
   }
-  async function viewDocument(id: string) {
+  async function viewDocument(id: string, focus?: { location: string; excerpt: string }) {
     try {
-      const res = await api<{ document: { id: string; name: string; body: string }; sections: { id: string; level: number; title: string; path: string }[] }>(`/documents/${id}`)
-      setViewingDoc({ id: res.document.id, name: res.document.name, body: res.document.body, sections: res.sections })
+      const res = await api<{ document: { id: string; name: string; body: string; original_ext?: string | null }; sections: { id: string; level: number; title: string; path: string }[] }>(`/documents/${id}`)
+      setViewingDoc({ id: res.document.id, name: res.document.name, body: res.document.body, original_ext: res.document.original_ext || null, sections: res.sections, focus })
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   function askText(title: string, value = '', multiline = false, onOk: (value: string) => void) {
@@ -521,9 +533,9 @@ export default function DesktopApp() {
           </div>
         </>}
       </main>
-      {view === 'tasks' && inspectorOpen && <aside className="af-inspector"><div className="af-inspector-header"><strong>任务详情</strong><button onClick={() => setInspectorOpen(false)}><PanelRightClose size={17} /></button></div><div className="af-inspector-tabs"><button className={inspector === 'plan' ? 'active' : ''} onClick={() => setInspector('plan')}>计划</button><button className={inspector === 'sources' ? 'active' : ''} onClick={() => setInspector('sources')}>证据</button><button className={inspector === 'activity' ? 'active' : ''} onClick={() => setInspector('activity')}>轨迹</button></div>{task ? <div className="af-inspector-body">{inspector === 'plan' && (['chat', 'agent'].includes(task.route) ? <div className="af-inspector-empty">个人 Agent 的工具调用与任务委派可在轨迹中查看。</div> : <><SectionTitle>执行进度 <span>{task.cursor}/{task.plan.length}</span></SectionTitle><ol className="af-inspector-steps">{task.plan.map((step, i) => <li key={i} className={i < task.cursor ? 'done' : ''}><span>{i < task.cursor ? <Check size={13} /> : i + 1}</span><p>{step}</p></li>)}</ol><div className="af-inspector-actions">{task.status === 'running' && <button onClick={() => void run(() => api(`/tasks/${task.id}/pause`, { method: 'POST' }))}><CirclePause size={15} /> 暂停任务</button>}{['paused', 'failed'].includes(task.status) && <button onClick={() => void run(() => api(`/tasks/${task.id}/resume`, { method: 'POST' }))}><Play size={15} /> 恢复任务</button>}{task.status === 'waiting_approval' && <button className="primary" onClick={() => void run(() => api(`/tasks/${task.id}/approve-plan`, json('POST', {})))}><Check size={15} /> 确认计划</button>}{['waiting_approval', 'paused', 'failed'].includes(task.status) && <button onClick={() => askText('每行一个步骤', task.plan.join('\n'), true, value => { if (value.trim()) void run(() => api(`/tasks/${task.id}/reroute`, json('POST', { plan: value.split('\n').map(s => s.trim()).filter(Boolean), reason: '用户修改计划' }))) })}><LayoutPanelLeft size={15} /> 修改计划</button>}</div></>)}{inspector === 'sources' && <><SectionTitle>引用资料 <span>{sources.length}</span></SectionTitle>{sources.map((source, i) => <div className="af-source" key={i}><FileText size={15} /><div><strong>{String(source.document)}</strong><small>{String(source.location)}</small><p>{String(source.excerpt || '')}</p></div></div>)}{sources.length === 0 && <p className="af-muted">检索结果会显示在这里。</p>}</>}{inspector === 'activity' && <><SectionTitle>执行轨迹 <span>{trace.filter(e => e.kind === 'agent_call' || e.kind === 'harness_step_started').length}</span></SectionTitle><TraceCompact events={events} /></>}</div> : <div className="af-inspector-empty"><Search size={22} /><span>选择任务后查看计划、证据和执行轨迹。</span></div>}</aside>}
+      {view === 'tasks' && inspectorOpen && <aside className="af-inspector"><div className="af-inspector-header"><strong>任务详情</strong><button onClick={() => setInspectorOpen(false)}><PanelRightClose size={17} /></button></div><div className="af-inspector-tabs"><button className={inspector === 'plan' ? 'active' : ''} onClick={() => setInspector('plan')}>计划</button><button className={inspector === 'sources' ? 'active' : ''} onClick={() => setInspector('sources')}>证据</button><button className={inspector === 'activity' ? 'active' : ''} onClick={() => setInspector('activity')}>轨迹</button></div>{task ? <div className="af-inspector-body">{inspector === 'plan' && (['chat', 'agent'].includes(task.route) ? <div className="af-inspector-empty">个人 Agent 的工具调用与任务委派可在轨迹中查看。</div> : <><SectionTitle>执行进度 <span>{task.cursor}/{task.plan.length}</span></SectionTitle><ol className="af-inspector-steps">{task.plan.map((step, i) => <li key={i} className={i < task.cursor ? 'done' : ''}><span>{i < task.cursor ? <Check size={13} /> : i + 1}</span><p>{step}</p></li>)}</ol><div className="af-inspector-actions">{task.status === 'running' && <button onClick={() => void run(() => api(`/tasks/${task.id}/pause`, { method: 'POST' }))}><CirclePause size={15} /> 暂停任务</button>}{['paused', 'failed'].includes(task.status) && <button onClick={() => void run(() => api(`/tasks/${task.id}/resume`, { method: 'POST' }))}><Play size={15} /> 恢复任务</button>}{task.status === 'waiting_approval' && <button className="primary" onClick={() => void run(() => api(`/tasks/${task.id}/approve-plan`, json('POST', {})))}><Check size={15} /> 确认计划</button>}{['waiting_approval', 'paused', 'failed'].includes(task.status) && <button onClick={() => askText('每行一个步骤', task.plan.join('\n'), true, value => { if (value.trim()) void run(() => api(`/tasks/${task.id}/reroute`, json('POST', { plan: value.split('\n').map(s => s.trim()).filter(Boolean), reason: '用户修改计划' }))) })}><LayoutPanelLeft size={15} /> 修改计划</button>}</div></>)}{inspector === 'sources' && <><SectionTitle>引用资料 <span>{sources.length}</span></SectionTitle>{sources.map((source, i) => <div className="af-source" key={i} title="点击定位到原文" onClick={() => void viewDocument(String(source.document_id || ''), { location: String(source.location), excerpt: String(source.excerpt || '') })}><FileText size={15} /><div><strong>{String(source.document)}</strong><small>{String(source.location)}</small><p>{String(source.excerpt || '')}</p></div></div>)}{sources.length === 0 && <p className="af-muted">检索结果会显示在这里。</p>}</>}{inspector === 'activity' && <><SectionTitle>执行轨迹 <span>{trace.filter(e => e.kind === 'agent_call' || e.kind === 'harness_step_started').length}</span></SectionTitle><TraceCompact events={events} /></>}</div> : <div className="af-inspector-empty"><Search size={22} /><span>选择任务后查看计划、证据和执行轨迹。</span></div>}</aside>}
     </div>
-    {viewingDoc && <div className="af-doc-viewer-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setViewingDoc(null) }}><div className="af-doc-viewer" role="dialog" aria-modal="true" aria-label={viewingDoc.name}><div className="af-doc-viewer-head"><h2>{viewingDoc.name}</h2><button onClick={() => setViewingDoc(null)}>关闭</button></div>{viewingDoc.sections.length > 0 && <div className="af-doc-viewer-toc">{viewingDoc.sections.map(section => <span key={section.id} className={`af-doc-toc-l${section.level}`}>{section.title}</span>)}</div>}<pre className="af-doc-viewer-body">{viewingDoc.body}</pre></div></div>}
+    {viewingDoc && <div className="af-doc-viewer-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setViewingDoc(null) }}><div className="af-doc-viewer" role="dialog" aria-modal="true" aria-label={viewingDoc.name}><div className="af-doc-viewer-head"><h2>{viewingDoc.name}</h2><button onClick={() => setViewingDoc(null)}>关闭</button></div>{viewingDoc.focus && <div className="af-doc-focus-bar"><FileText size={13} /> 证据定位：{viewingDoc.focus.location}</div>}{viewingDoc.sections.length > 0 && <div className="af-doc-viewer-toc">{viewingDoc.sections.map(section => <span key={section.id} className={`af-doc-toc-l${section.level}`}>{section.title}</span>)}</div>}<pre className="af-doc-viewer-body">{viewingDoc.focus ? highlightBody(viewingDoc.body, viewingDoc.focus.excerpt) : viewingDoc.body}</pre></div></div>}
     {ask && <div className="af-ask-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setAsk(null) }}><div className="af-ask-dialog" role="dialog" aria-modal="true"><h2>{ask.title}</h2>{!ask.confirm && (ask.multiline ? <textarea autoFocus value={ask.value} onChange={event => setAsk(previous => previous ? { ...previous, value: event.target.value } : previous)} onKeyDown={event => { if (event.key === 'Escape') setAsk(null) }} /> : <input autoFocus value={ask.value} onChange={event => setAsk(previous => previous ? { ...previous, value: event.target.value } : previous)} onKeyDown={event => { if (event.key === 'Enter') { ask.onOk(ask.value); setAsk(null) }; if (event.key === 'Escape') setAsk(null) }} />)}<div className="af-ask-actions"><button onClick={() => setAsk(null)}>取消</button><button className="primary" onClick={() => { ask.onOk(ask.value); setAsk(null) }}>{ask.confirm ? '确认' : '确定'}</button></div></div></div>}
     {newWorkspaceOpen && <NewWorkspaceDialog close={() => setNewWorkspaceOpen(false)} created={space => { setWorkspaces(previous => [...previous, space]); setWorkspaceId(space.id); selectConversation(null); setView('tasks'); setNewWorkspaceOpen(false) }} />}
     {commandDialog && <div className="af-command-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setCommandDialog(null) }}>

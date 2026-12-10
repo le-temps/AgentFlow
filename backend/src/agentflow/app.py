@@ -354,6 +354,24 @@ def get_document(doc_id: str):
     return {"document": item, "sections": sections}
 
 
+_ORIGINAL_MIME = {".pdf": "application/pdf", ".md": "text/markdown",
+                  ".txt": "text/plain", ".markdown": "text/markdown",
+                  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+
+
+@app.get("/api/documents/{doc_id}/original")
+def get_document_original(doc_id: str):
+    item = store.one("SELECT id, name, original_ext FROM documents WHERE id=?", (doc_id,))
+    if not item:
+        raise HTTPException(404)
+    ext = (item.get("original_ext") or Path(item["name"]).suffix.lower() or ".txt").lower()
+    path = store.DB_PATH.parent / "originals" / f"{doc_id}{ext}"
+    if not path.is_file():
+        raise HTTPException(404, "Original file not found")
+    return FileResponse(path, media_type=_ORIGINAL_MIME.get(ext, "application/octet-stream"),
+                        filename=item["name"])
+
+
 @app.post("/api/documents")
 async def upload(file: UploadFile = File(...), folder_id: str | None = Form(None),
                  access_level: str = Form("public")):
