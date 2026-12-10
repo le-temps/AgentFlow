@@ -344,6 +344,16 @@ def documents(folder_id: str | None = None, limit: int = 200, offset: int = 0):
     return {"documents": rows, "total": total}
 
 
+@app.get("/api/documents/{doc_id}")
+def get_document(doc_id: str):
+    item = store.one("SELECT * FROM documents WHERE id=?", (doc_id,))
+    if not item:
+        raise HTTPException(404)
+    sections = store.rows(
+        "SELECT id,level,title,path FROM sections WHERE document_id=? ORDER BY level,rowid", (doc_id,))
+    return {"document": item, "sections": sections}
+
+
 @app.post("/api/documents")
 async def upload(file: UploadFile = File(...), folder_id: str | None = Form(None),
                  access_level: str = Form("public")):
