@@ -320,7 +320,7 @@ def get_document_original(doc_id: str):
     if not path.is_file():
         raise HTTPException(404, "Original file not found")
     return FileResponse(path, media_type=_ORIGINAL_MIME.get(ext, "application/octet-stream"),
-                        filename=item["name"])
+                        filename=item["name"], content_disposition_type="inline")
 
 
 @app.get("/api/documents/{doc_id}/chunk")
