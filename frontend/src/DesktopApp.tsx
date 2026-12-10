@@ -70,6 +70,8 @@ export default function DesktopApp() {
   const [planOpen, setPlanOpen] = useState(true)
   const [tocOpen, setTocOpen] = useState(false)
   const [activeTurnId, setActiveTurnId] = useState('')
+  const [railCollapsed, setRailCollapsed] = useState(false)
+  const [sidebarWidth, setSidebarWidth] = useState<number | null>(null)
   const [mode, setMode] = useState<'auto' | 'agent' | 'chat' | 'task' | 'delegate'>('auto')
   const [viewport, setViewport] = useState(() => window.innerWidth)
   const [tasks, setTasks] = useState<TaskSummary[]>([])
@@ -293,6 +295,20 @@ export default function DesktopApp() {
     document.getElementById(`af-msg-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     setActiveTurnId(id)
   }
+  function startRailResize(event: React.MouseEvent) {
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = sidebarWidth ?? columns.sidebar
+    function onMove(ev: MouseEvent) {
+      setSidebarWidth(Math.max(160, Math.min(520, startWidth + ev.clientX - startX)))
+    }
+    function onUp() {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
   function askText(title: string, value = '', multiline = false, onOk: (value: string) => void) {
     setAsk({ title, value, multiline, confirm: false, onOk })
   }
@@ -490,9 +506,9 @@ export default function DesktopApp() {
   }
 
   return <div className="af-app">
-    <div className="af-windowbar"><LayoutPanelLeft size={18} /><span>AgentFlow</span></div>
-    <div className="af-frame" style={{ '--af-sidebar-width': `${columns.sidebar}px`, '--af-inspector-width': `${columns.rightbar}px` } as React.CSSProperties}>
-      <aside className="af-rail">
+    <div className="af-windowbar"><button className="af-rail-toggle" title={railCollapsed ? '展开侧栏' : '收起侧栏'} onClick={() => setRailCollapsed(!railCollapsed)}><LayoutPanelLeft size={18} /></button><span>AgentFlow</span></div>
+    <div className="af-frame" style={{ '--af-sidebar-width': `${railCollapsed ? 0 : (sidebarWidth ?? columns.sidebar)}px`, '--af-inspector-width': `${columns.rightbar}px` } as React.CSSProperties}>
+      <aside className={`af-rail ${railCollapsed ? 'collapsed' : ''}`}>
         <div className="af-brand"><span className="af-brand-mark"><Sparkles size={20} /></span><strong>AgentFlow</strong></div>
         <div className="af-rail-top"><button className="af-new" onClick={newTask}><Plus size={17} /> 新对话</button></div>
         <nav className="af-nav">
@@ -513,6 +529,7 @@ export default function DesktopApp() {
           </div>)}
         </div>)}{tasks.length === 0 && <p className="af-rail-empty">你的对话和任务会显示在这里</p>}</div>
         <div className="af-rail-bottom"><div className="af-avatar">AF</div><div><strong>个人 Agent</strong><small>对话、任务与本机资料</small></div><Settings2 size={16} /></div>
+        <div className="af-rail-resize" title="拖拽调整宽度" onMouseDown={startRailResize} />
       </aside>
       <main className="af-main">
         {error && <div className="af-error" role="alert">{error}<button onClick={() => setError('')}>关闭</button></div>}
