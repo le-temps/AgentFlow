@@ -95,7 +95,7 @@ def _location_matches(cited: str, valid: str) -> bool:
             and (not cited_label or cited_label == valid_label))
 
 
-def invoke(task_id, role, input_text, on_delta=None, search=knowledge.search, cancel_token=None):
+def invoke(task_id, role, input_text, on_delta=None, search=knowledge.search, cancel_token=None, json_mode=False):
     started = time.perf_counter()
     task_model = store.one("SELECT * FROM tasks WHERE id=?", (task_id,))
     model_name = (task_model or {}).get("model_name") or os.getenv("AGENTFLOW_MODEL_NAME", "gpt-4o-mini")
@@ -105,7 +105,7 @@ def invoke(task_id, role, input_text, on_delta=None, search=knowledge.search, ca
     try:
         response = agents.invoke(agents.AgentRequest(role=role, input=input_text),
                                  lambda prompt, **kwargs: model(prompt, model_name=model_name,
-                                                                cancel_token=cancel_token, **kwargs),
+                                                                cancel_token=cancel_token, json_mode=json_mode, **kwargs),
                                  search, on_delta)
     except Exception as exc:
         emit(task_id, "agent_error", agent=role, error=str(exc),
@@ -251,7 +251,7 @@ def _work(task_id):
                 raw = invoke(task_id, "planner", "Return ONLY a JSON array of 2-4 strings (not objects) for this goal. "
                              "Each element must be a plain string like \"第一步做什么\". "
                              f"Include research and a final deliverable. Conversation:\n{history}",
-                             cancel_token=token,
+                             cancel_token=token, json_mode=True,
                              on_delta=lambda text: emit(task_id, "plan_delta", text=text)).output
                 parsed = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
                 if isinstance(parsed, list):
@@ -336,7 +336,7 @@ def _work(task_id):
                          '"follow_up_query" (string, empty unless more evidence is needed). '
                          "Revise unsupported claims or state uncertainty.\n"
                          f'Goal: {item["goal"]}\nEvidence:\n{context}\nDraft:\n{draft}',
-                         cancel_token=token).output
+                         cancel_token=token, json_mode=True).output
             verdict = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
             if not isinstance(verdict, dict) or not isinstance(verdict.get("approved"), bool):
                 raise ValueError("Reviewer returned an invalid verdict")
@@ -376,7 +376,7 @@ def _work(task_id):
                                      '"revision" (string), "follow_up_query" (empty string). '
                                      "Reject unsupported claims.\n"
                                      f'Goal: {item["goal"]}\nEvidence:\n{context}\n{extra}\nDraft:\n{draft}',
-                                     cancel_token=token).output
+                                     cancel_token=token, json_mode=True).output
                     final_verdict = json.loads(checked.strip().removeprefix("```json").removesuffix("```").strip())
                     if not isinstance(final_verdict, dict) or not isinstance(final_verdict.get("approved"), bool):
                         raise ValueError("Reviewer returned an invalid revised verdict")

@@ -23,7 +23,7 @@ def _load_local_env():
 _load_local_env()
 
 
-def model(prompt, on_delta=None, model_name=None, timeout_seconds=None, cancel_token=None):
+def model(prompt, on_delta=None, model_name=None, timeout_seconds=None, cancel_token=None, json_mode=False):
     key = os.getenv("AGENTFLOW_MODEL_API_KEY")
     if not key:
         raise RuntimeError("Set AGENTFLOW_MODEL_API_KEY to run agent tasks")
@@ -33,10 +33,16 @@ def model(prompt, on_delta=None, model_name=None, timeout_seconds=None, cancel_t
     if style not in {"chat_completions", "responses"}:
         raise ValueError(f"Unsupported model API style: {style}")
     clock = time_context.reminder(time_context.sample())
-    payload = ({"model": name, "instructions": clock, "input": prompt, "stream": bool(on_delta)} if style == "responses"
-               else {"model": name, "messages": [{"role": "system", "content": clock},
-                                                   {"role": "user", "content": prompt}],
-                     "temperature": 0.2, "stream": bool(on_delta)})
+    if style == "responses":
+        payload = {"model": name, "instructions": clock, "input": prompt, "stream": bool(on_delta)}
+        if json_mode:
+            payload["text"] = {"format": {"type": "json_object"}}
+    else:
+        payload = {"model": name, "messages": [{"role": "system", "content": clock},
+                                                {"role": "user", "content": prompt}],
+                   "temperature": 0.2, "stream": bool(on_delta)}
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
     request = urllib.request.Request(
         base + ("/responses" if style == "responses" else "/chat/completions"),
         json.dumps(payload).encode(),
