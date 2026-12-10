@@ -517,16 +517,15 @@ def _agent_turn(task_id, item):
 
 
 def _render_delegation(result: dict) -> str:
-    """Format a decompose_and_delegate result into a readable answer."""
+    """Format a decompose_and_delegate result into structured per-agent markdown."""
     parts = []
     for r in result.get("results", []):
         agent = r.get("agent", "")
         subtask = r.get("subtask", "")
-        if r.get("ok"):
-            parts.append(f"【{agent}】{subtask}\n{r.get('result', '')}")
-        else:
-            parts.append(f"【{agent}】{subtask}\n(失败) {r.get('error', '')}")
-    return "\n\n".join(parts) if parts else "委派未产生任何结果。"
+        status = "✓ 完成" if r.get("ok") else "✗ 失败"
+        body = (r.get("result") or r.get("error") or "").strip()
+        parts.append(f"### {agent} · {status}\n**任务**：{subtask}\n\n{body}")
+    return "\n\n---\n\n".join(parts) if parts else "委派未产生任何结果。"
 
 
 def _delegate_turn(task_id, item):

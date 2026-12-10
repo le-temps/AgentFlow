@@ -186,8 +186,19 @@ def send_to_window(title: str, text: str) -> dict:
 
 
 def read_window_reply(title: str, wait_seconds: int = 5) -> str:
-    """Wait briefly, capture the window, and read its reply text (UIA + OCR fallback)."""
+    """Wait briefly, capture the window, and read its reply text (UIA + OCR fallback).
+
+    Verifies the target window is actually foreground before reading, so a failed
+    focus returns a clear error instead of the wrong window's text.
+    """
     time.sleep(wait_seconds)
+    if _WINDOWS:
+        try:
+            fg_title = win32gui.GetWindowText(win32gui.GetForegroundWindow())
+            if title.lower() not in fg_title.lower():
+                return f"(未能聚焦到窗口「{title}」，当前前台窗口是「{fg_title}」)"
+        except Exception:
+            pass
     shot = screenshot_window(title)
     try:
         reply = read_window_text(title)
