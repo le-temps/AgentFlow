@@ -24,8 +24,8 @@ call %NODE_CMD% node_modules\vite\bin\vite.js build
 if errorlevel 1 goto fail_frontend
 popd
 
-echo [2/3] Starting Feishu bot...
-start "AgentFlow Feishu Bot" "%PY_CMD%" -m agentflow.adapters.feishu
+echo [2/3] Starting Feishu bot (background)...
+start /b "" cmd /c "%PY_CMD% -m agentflow.adapters.feishu >> feishu-bot.out 2>&1"
 
 echo [3/3] Launching desktop shell (backend auto-starts)...
 pushd desktop
