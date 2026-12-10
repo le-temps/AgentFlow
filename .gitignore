@@ -57,3 +57,9 @@ desktop/data/
 desktop/profile-diagnostic/
 desktop/desktop-run.err
 desktop/desktop-run.out
+
+# Concurrent-agent / generated outputs
+.codex-build/
+output/
+scripts/vector_store_dump.txt
+scripts/task_trace.txt

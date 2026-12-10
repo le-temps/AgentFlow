@@ -12,7 +12,7 @@ app.setPath('userData', desktopData)
 app.disableHardwareAcceleration()
 let origin = ''
 let appUrl = ''
-const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 let backend = null
 let mainWindow = null
 let quitting = false
@@ -66,7 +66,7 @@ function registerDesktopApi() {
     if (choice.canceled) return { canceled: true, imports: [] }
     const form = new FormData()
     for (const path of choice.filePaths) {
-      if ((await stat(path)).size > MAX_UPLOAD_BYTES) throw new Error(`文件超过 50 MB：${path}`)
+      if ((await stat(path)).size > MAX_UPLOAD_BYTES) throw new Error(`文件超过 200 MB：${path}`)
       const name = path.split(/[\\/]/).pop()
       form.append('files', new Blob([await readFile(path)]), name)
     }
