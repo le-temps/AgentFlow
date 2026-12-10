@@ -248,12 +248,27 @@ def _work(task_id):
         if not plan:
             history = "\n".join(f'{m["role"]}: {m["body"]}' for m in _context_messages(item))
             try:
-                raw = invoke(task_id, "planner", "Return ONLY a JSON array of 2-4 actionable steps for this goal. "
+                raw = invoke(task_id, "planner", "Return ONLY a JSON array of 2-4 strings (not objects) for this goal. "
+                             "Each element must be a plain string like \"第一步做什么\". "
                              f"Include research and a final deliverable. Conversation:\n{history}",
                              cancel_token=token,
                              on_delta=lambda text: emit(task_id, "plan_delta", text=text)).output
-                plan = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
-                if not isinstance(plan, list) or not all(isinstance(x, str) for x in plan):
+                parsed = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
+                if isinstance(parsed, list):
+                    # Accept both plain strings and {"step":...} objects; normalize to strings.
+                    steps = []
+                    for item in parsed:
+                        if isinstance(item, str):
+                            steps.append(item.strip())
+                        elif isinstance(item, dict):
+                            step = str(item.get("step") or item.get("title")
+                                       or item.get("description") or item.get("name") or "").strip()
+                            if step:
+                                steps.append(step)
+                    plan = [s for s in steps if s]
+                    if not plan:
+                        raise ValueError("Planner returned an empty plan")
+                else:
                     raise ValueError("Planner returned an invalid plan")
             except python_harness.TurnCancelled:
                 raise
