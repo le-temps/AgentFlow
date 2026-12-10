@@ -56,12 +56,12 @@ AGENTS: tuple[AgentSpec, ...] = (
     AgentSpec("claude", "Claude Code", "cli",
               "读写工作区代码、分析、规划与实现（只读工具）",
               "", "AGENTFLOW_CLAUDE_HOME"),
-    AgentSpec("workbuddy", "WorkBuddy", "computer_use",
-              "任务委派与工作流编排（GUI 交互）",
-              "workbuddy", "AGENTFLOW_WORKBUDDY_DIR"),
-    AgentSpec("doubao", "豆包", "computer_use",
-              "通用对话、写作、文案与综合任务（GUI 交互）",
-              "豆包", "AGENTFLOW_DOUBAO_DIR"),
+    AgentSpec("workbuddy", "CodeBuddy", "cli",
+              "读写代码、任务编排与工程实现（CLI）",
+              "", "AGENTFLOW_WORKBUDDY_DIR"),
+    AgentSpec("doubao", "豆包", "cli",
+              "通用对话、写作、文案与综合任务（CLI）",
+              "", "AGENTFLOW_DOUBAO_DIR"),
 )
 
 _BY_NAME = {spec.name: spec for spec in AGENTS}
@@ -110,7 +110,8 @@ def list_agents() -> list[dict]:
 def _reachable(spec: AgentSpec) -> bool:
     if spec.kind == "cli":
         from agentflow.delegation import external_agents
-        return spec.name in external_agents.available()
+        name = "codebuddy" if spec.name == "workbuddy" else spec.name
+        return name in external_agents.available()
     if not spec.window_title:
         return False
     try:
@@ -140,8 +141,14 @@ def delegate(agent: str, task: str, task_id: str | None = None,
         if agent == "codex":
             return external_agents.run_codex(task_id or "", task,
                                              timeout=timeout, source_root=source_root)
-        return external_agents.run_claude(task_id or "", task,
-                                          timeout=timeout, source_root=source_root)
+        if agent == "claude":
+            return external_agents.run_claude(task_id or "", task,
+                                              timeout=timeout, source_root=source_root)
+        if agent == "doubao":
+            return external_agents.run_doubao(task_id or "", task,
+                                              timeout=timeout, source_root=source_root)
+        return external_agents.run_codebuddy(task_id or "", task,
+                                             timeout=timeout, source_root=source_root)
     return _delegate_computer_use(spec, task)
 
 

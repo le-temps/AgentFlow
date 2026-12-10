@@ -69,9 +69,42 @@ def _claude_command() -> list[str] | None:
     return None
 
 
+def _npm_script_command(script_rel: str) -> list[str] | None:
+    """Resolve an npm-global CLI to [node, script] (works without PATH)."""
+    npm_root = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "npm" / "node_modules"
+    script = npm_root / script_rel
+    node = shutil.which("node")
+    if script.is_file() and node:
+        return [node, str(script)]
+    return None
+
+
+def _doubao_command() -> list[str] | None:
+    return _npm_script_command("@bytedance/doubao-cli/scripts/run.cjs")
+
+
+def _codebuddy_command() -> list[str] | None:
+    return _npm_script_command("@tencent-ai/codebuddy-code/bin/codebuddy")
+
+
+def _cli_env() -> dict[str, str]:
+    """Cleaned env with the CLI homes redirected to a writable workspace dir
+    (the user's HOME may be ACL-blocked, which breaks codex/claude temp dirs)."""
+    homes = ROOT / "data" / "cli-homes"
+    for name in ("codex", "claude", "doubao", "codebuddy", "tmp"):
+        (homes / name).mkdir(parents=True, exist_ok=True)
+    env = _clean_env()
+    env["CODEX_HOME"] = str(homes / "codex")
+    env["CLAUDE_CONFIG_DIR"] = str(homes / "claude")
+    env["TEMP"] = str(homes / "tmp")
+    env["TMP"] = str(homes / "tmp")
+    return env
+
+
 def available() -> dict[str, list[str]]:
     """Resolve fixed executables without starting them or touching account state."""
-    candidates = {"codex": _codex_command(), "claude": _claude_command()}
+    candidates = {"codex": _codex_command(), "claude": _claude_command(),
+                  "doubao": _doubao_command(), "codebuddy": _codebuddy_command()}
     return {name: argv for name, argv in candidates.items() if argv}
 
 
@@ -92,7 +125,7 @@ def run_codex(task_id: str, prompt: str, command: list[str] | None = None,
             [*argv, "exec", "--sandbox", "read-only", "--skip-git-repo-check",
              "--ephemeral", "-C", str(inspect_root), "--output-last-message", str(answer_file), "-"],
             input=prompt, capture_output=True, text=True, encoding="utf-8",
-            cwd=inspect_root, env=_clean_env(), timeout=timeout, check=False, shell=False)
+            cwd=inspect_root, env=_cli_env(), timeout=timeout, check=False, shell=False)
         if result.returncode != 0:
             raise RuntimeError(f"Codex exited with code {result.returncode}: {result.stderr[-1200:]}")
         if not answer_file.is_file():
@@ -118,7 +151,7 @@ def run_claude(task_id: str, prompt: str, command: list[str] | None = None,
         [*argv, "-p", "--output-format", "json", "--permission-mode", "plan",
          "--tools", "Read,Glob,Grep", "--no-session-persistence"],
         input=prompt, capture_output=True, text=True, encoding="utf-8",
-        cwd=inspect_root, env=_clean_env(), timeout=timeout, check=False, shell=False)
+        cwd=inspect_root, env=_cli_env(), timeout=timeout, check=False, shell=False)
     if result.returncode != 0:
         raise RuntimeError(f"Claude Code exited with code {result.returncode}: {result.stderr[-1200:]}")
     try:
@@ -129,3 +162,45 @@ def run_claude(task_id: str, prompt: str, command: list[str] | None = None,
             or response.get("is_error") or not str(response.get("result") or "").strip()):
         raise RuntimeError("Claude Code did not return a successful final answer")
     return response["result"].strip()
+
+
+def run_doubao(task_id: str, prompt: str, command: list[str] | None = None,
+               timeout: int = 300, source_root: Path | None = None) -> str:
+    if not prompt.strip():
+        raise ValueError("External agent task must not be empty")
+    argv = command or _doubao_command()
+    if not argv:
+        raise RuntimeError("Doubao CLI is not installed")
+    workspace = _workspace(task_id)
+    inspect_root = source_root.resolve() if source_root is not None else workspace
+    result = subprocess.run(
+        [*argv, "-p", prompt, "-C", str(inspect_root)],
+        capture_output=True, text=True, encoding="utf-8",
+        cwd=inspect_root, env=_cli_env(), timeout=timeout, check=False, shell=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"Doubao exited with code {result.returncode}: {result.stderr[-1200:]}")
+    answer = (result.stdout or "").strip()
+    if not answer:
+        raise RuntimeError("Doubao completed without a final answer")
+    return answer
+
+
+def run_codebuddy(task_id: str, prompt: str, command: list[str] | None = None,
+                  timeout: int = 300, source_root: Path | None = None) -> str:
+    if not prompt.strip():
+        raise ValueError("External agent task must not be empty")
+    argv = command or _codebuddy_command()
+    if not argv:
+        raise RuntimeError("CodeBuddy CLI is not installed")
+    workspace = _workspace(task_id)
+    inspect_root = source_root.resolve() if source_root is not None else workspace
+    result = subprocess.run(
+        [*argv, "-p", prompt, "--output-format", "text", "--permission-mode", "bypassPermissions"],
+        capture_output=True, text=True, encoding="utf-8",
+        cwd=inspect_root, env=_cli_env(), timeout=timeout, check=False, shell=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"CodeBuddy exited with code {result.returncode}: {result.stderr[-1200:]}")
+    answer = (result.stdout or "").strip()
+    if not answer:
+        raise RuntimeError("CodeBuddy completed without a final answer")
+    return answer
