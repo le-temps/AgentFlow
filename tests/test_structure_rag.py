@@ -181,5 +181,50 @@ class TestImportJobs(unittest.TestCase):
         self.assertEqual(row["error"], "no text")
 
 
+class TestSemanticChunking(unittest.TestCase):
+    def test_semantic_splits_at_topic_change(self):
+        def fake_embed(sentences):
+            return [[1.0, 0.0] if "预算" in s else [0.0, 1.0] for s in sentences]
+        chunks = chunking.chunk_text_semantic(
+            "预算是多少。预算是100元。天气很好。今天下雨。", embed=fake_embed)
+        self.assertEqual(len(chunks), 2)
+        self.assertIn("预算", chunks[0].text)
+        self.assertIn("天气", chunks[1].text)
+
+    def test_semantic_keeps_heading_path(self):
+        def fake_embed(sentences):
+            return [[1.0, 0.0] if "预算" in s else [0.0, 1.0] for s in sentences]
+        text = "# 财务\n预算是多少。预算是100元。\n# 天气\n今天下雨。"
+        chunks = chunking.chunk_text_semantic(text, embed=fake_embed)
+        budget = next(c for c in chunks if "预算" in c.text)
+        self.assertEqual(budget.heading, "财务")
+        self.assertEqual(budget.heading_level, 1)
+
+
+class TestSameSectionExpansion(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(dir=r"D:\Develop\Pycharm\AgentFlow")
+        self.original = store.DB_PATH
+        store.DB_PATH = Path(self.tmp) / "a.sqlite3"
+        store.init()
+
+    def tearDown(self):
+        store.DB_PATH = self.original
+
+    def test_neighbors_share_heading(self):
+        doc_id = store.new_id()
+        store.run("INSERT INTO documents(id,name,body,access_level) VALUES(?,?,?,'public')",
+                  (doc_id, "doc", "body"))
+        for i, heading in enumerate(["A节", "A节", "B节", "B节"]):
+            store.run("INSERT INTO chunks(id,document_id,location,body,heading,start,end,body_seg,heading_level,heading_path) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      (store.new_id(), doc_id, f"char {i*100}", f"内容{i}", heading,
+                       i*100, i*100+10, "", 1, f'["{heading}"]'))
+        chunk = store.one("SELECT id,document_id,start,heading FROM chunks WHERE heading='A节' ORDER BY start LIMIT 1")
+        neighbors = knowledge._neighbors(chunk["document_id"], chunk["id"], chunk["start"], chunk["heading"])
+        self.assertTrue(neighbors)
+        self.assertTrue(all(n["heading"] == "A节" for n in neighbors))
+
+
 if __name__ == "__main__":
     unittest.main()

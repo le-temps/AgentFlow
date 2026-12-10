@@ -315,8 +315,13 @@ def add_document(folder_id, name, content, access_level="public", on_progress=No
         on_progress("切块与分词")
     chunk_rows = []
     heading_stack: list[tuple[int, str]] = []
+    semantic = embeddings_available()
     for location, text in parts:
-        for ch in chunking.chunk_text(text, location=location, heading_stack=heading_stack):
+        chunks = (chunking.chunk_text_semantic(text, embed=_embed, location=location,
+                                               heading_stack=heading_stack)
+                  if semantic else
+                  chunking.chunk_text(text, location=location, heading_stack=heading_stack))
+        for ch in chunks:
             chunk_rows.append((store.new_id(), doc_id,
                                f"{ch.location}, char {ch.start + 1}", ch.text,
                                ch.heading, ch.start, ch.end, segment_text(ch.text),
@@ -401,11 +406,11 @@ def _rrf(bm25_hits: list[dict], vector_hits: list[dict], k: int = 60) -> list[di
 
 
 def _adjacent(hits: list[dict], limit: int) -> list[dict]:
-    """Expand each hit with its immediately adjacent chunks (same document)."""
+    """Expand each hit with its same-section siblings (parent-section context)."""
     out: list[dict] = []
     seen: set[str] = set()
     for hit in hits:
-        for cand in [hit, *_neighbors(hit["document_id"], hit["start"])]:
+        for cand in [hit, *_neighbors(hit["document_id"], hit["id"], hit["start"], hit.get("heading") or "")]:
             if cand["id"] not in seen:
                 seen.add(cand["id"])
                 out.append(cand)
@@ -414,14 +419,24 @@ def _adjacent(hits: list[dict], limit: int) -> list[dict]:
     return out[:limit]
 
 
-def _neighbors(document_id: str, start: int) -> list[dict]:
-    rows = store.rows(
-        """SELECT c.id,d.id AS document_id,d.name AS document,c.location,c.body,
-                  c.heading,c.start,c.end,c.heading_level,c.heading_path,
-                  0.0 AS rank
-           FROM chunks c JOIN documents d ON d.id=c.document_id
-           WHERE c.document_id=? AND c.start != ?
-           ORDER BY abs(c.start - ?) LIMIT 2""", (document_id, start, start))
+def _neighbors(document_id: str, chunk_id: str, start: int, heading: str) -> list[dict]:
+    """Return chunks sharing the innermost heading; fall back to char-distance when untitled."""
+    if heading:
+        rows = store.rows(
+            """SELECT c.id,d.id AS document_id,d.name AS document,c.location,c.body,
+                      c.heading,c.start,c.end,c.heading_level,c.heading_path,
+                      0.0 AS rank
+               FROM chunks c JOIN documents d ON d.id=c.document_id
+               WHERE c.document_id=? AND c.id != ? AND c.heading=?
+               ORDER BY abs(c.start - ?) LIMIT 3""", (document_id, chunk_id, heading, start))
+    else:
+        rows = store.rows(
+            """SELECT c.id,d.id AS document_id,d.name AS document,c.location,c.body,
+                      c.heading,c.start,c.end,c.heading_level,c.heading_path,
+                      0.0 AS rank
+               FROM chunks c JOIN documents d ON d.id=c.document_id
+               WHERE c.document_id=? AND c.id != ?
+               ORDER BY abs(c.start - ?) LIMIT 2""", (document_id, chunk_id, start))
     return [dict(r) for r in rows]
 
 
