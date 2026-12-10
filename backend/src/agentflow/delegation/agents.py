@@ -209,7 +209,8 @@ def _delegate_via_cua(spec: AgentSpec, task: str,
         try:
             _cua_call("get_window_state", {"pid": pid, "window_id": window_id,
                                            "screenshot_out_file": shot_path, "include_screenshot": True})
-            reply = computer_use.ocr_text(shot_path)
+            ocr = computer_use.ocr_text(shot_path)
+            reply = _extract_reply(ocr, message)
         except Exception:
             reply = ""
         turns.append(AgentTurn("user", message))
@@ -222,6 +223,20 @@ def _cua_screenshot_path() -> str:
     from pathlib import Path
     import tempfile
     return str(Path(tempfile.gettempdir()) / "agentflow-cua-shot.png")
+
+
+def _extract_reply(ocr_text: str, task: str) -> str:
+    """Extract the assistant's latest reply from noisy window-OCR text."""
+    from agentflow.runtime import gateway
+    prompt = (
+        "下面是桌面聊天应用窗口截图 OCR 出的文字，夹杂大量界面元素（侧边栏、菜单、历史会话标题等）。"
+        f"请只提取该应用对用户消息「{task}」的最新回复正文，忽略一切界面文字。"
+        "如果正文里没有回复，返回空。只返回回复正文，不要任何解释。\n\nOCR 文字：\n" + ocr_text[:4000]
+    )
+    try:
+        return gateway.model(prompt).strip()
+    except Exception:
+        return ""
 
 
 def _delegate_computer_use(spec: AgentSpec, task: str,
