@@ -11,6 +11,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from agentflow.infra import cancellation
+
+_TurnCancelled = cancellation.TurnCancelled
+
 
 @dataclass(frozen=True)
 class AgentTurn:
@@ -163,17 +167,27 @@ def _cua_find_window(title: str) -> tuple[int, int] | None:
     return None
 
 
-def _delegate_via_cua(spec: AgentSpec, task: str,
-                      follow_ups: list[str] | None = None) -> tuple[str, list[AgentTurn]]:
-    """Drive a GUI agent via cua-driver (background activation + key delivery + OCR read)."""
-    import re
+def _cancellable_sleep(seconds: float, cancel_token) -> None:
+    """Sleep in small increments, checking the cancel token so Stop is prompt."""
     import time
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if cancel_token is not None:
+            cancel_token.check()
+        time.sleep(min(0.5, max(0.0, deadline - time.time())))
+
+
+def _delegate_via_cua(spec: AgentSpec, task: str,
+                      follow_ups: list[str] | None = None, cancel_token=None) -> tuple[str, list[AgentTurn]]:
+    """Drive a GUI agent via cua-driver (background activation + key delivery + OCR read)."""
     found = _cua_find_window(spec.window_title)
     if not found:
         raise RuntimeError(f"cua: no window matches '{spec.window_title}'")
     pid, window_id = found
     turns: list[AgentTurn] = []
     for message in [task] + list(follow_ups or []):
+        if cancel_token is not None:
+            cancel_token.check()
         _cua_call("bring_to_front", {"pid": pid, "window_id": window_id})
         # Put the text on the clipboard, paste into the app via a background hotkey,
         # and submit with a background return key (no foreground-steal needed).
@@ -186,8 +200,10 @@ def _delegate_via_cua(spec: AgentSpec, task: str,
             win32clipboard.CloseClipboard()
         _cua_call("hotkey", {"pid": pid, "window_id": window_id, "keys": ["ctrl", "v"]})
         _cua_call("press_key", {"pid": pid, "window_id": window_id, "key": "return"})
-        time.sleep(5)
+        _cancellable_sleep(5, cancel_token)
         # Read the reply: capture the target window's screenshot and OCR it.
+        if cancel_token is not None:
+            cancel_token.check()
         from agentflow.infra import computer_use
         shot_path = _cua_screenshot_path()
         try:
@@ -209,20 +225,26 @@ def _cua_screenshot_path() -> str:
 
 
 def _delegate_computer_use(spec: AgentSpec, task: str,
-                           follow_ups: list[str] | None = None) -> tuple[str, list[AgentTurn]]:
+                           follow_ups: list[str] | None = None,
+                           cancel_token=None) -> tuple[str, list[AgentTurn]]:
     """Drive a desktop agent via computer-use: send task (+follow-ups), read each reply.
 
     Tries cua-driver (background, no foreground-steal) first; falls back to the
-    pywin32 foreground automation when cua-driver is unavailable.
+    pywin32 foreground automation when cua-driver is unavailable. Cancellation is
+    re-raised so it is not swallowed by the fallback.
     """
     try:
-        return _delegate_via_cua(spec, task, follow_ups)
+        return _delegate_via_cua(spec, task, follow_ups, cancel_token)
+    except _TurnCancelled:
+        raise
     except Exception as exc:  # noqa: BLE001
         from agentflow.infra import computer_use
         if not computer_use.enabled():
             raise RuntimeError(f"Computer use unavailable (cua: {exc})") from exc
         turns: list[AgentTurn] = []
         for message in [task] + list(follow_ups or []):
+            if cancel_token is not None:
+                cancel_token.check()
             computer_use.send_to_window(spec.window_title, message)
             reply = computer_use.read_window_reply(spec.window_title)
             turns.append(AgentTurn("user", message))
@@ -315,7 +337,7 @@ def _review_delegation(task: str, results: list[DelegationResult]) -> dict:
 
 
 def _apply_follow_up(results: list[DelegationResult], agent: str, question: str,
-                     task_id: str | None) -> None:
+                     task_id: str | None, cancel_token=None) -> None:
     """Send a follow-up to an agent (multi-round) and append the reply to its result."""
     spec = _BY_NAME[agent]
     for r in results:
@@ -323,7 +345,7 @@ def _apply_follow_up(results: list[DelegationResult], agent: str, question: str,
             continue
         try:
             if spec.kind == "computer_use":
-                _, turns = _delegate_computer_use(spec, question)
+                _, turns = _delegate_computer_use(spec, question, cancel_token=cancel_token)
                 reply = turns[-1].text if turns else ""
                 r.turns.extend(turns)
             else:
@@ -382,7 +404,7 @@ def decompose_and_delegate(task: str, task_id: str | None = None,
         try:
             spec = _BY_NAME[agent]
             if spec.kind == "computer_use":
-                result, turns = _delegate_computer_use(spec, subtask)
+                result, turns = _delegate_computer_use(spec, subtask, cancel_token=cancel_token)
                 ok, error = True, ""
             else:
                 result, ok, error = delegate(agent, subtask, task_id, source_root), True, ""
@@ -402,7 +424,7 @@ def decompose_and_delegate(task: str, task_id: str | None = None,
             agent = follow_up.get("agent")
             question = follow_up.get("question")
             if agent in _BY_NAME and question:
-                _apply_follow_up(results, agent, str(question), task_id)
+                _apply_follow_up(results, agent, str(question), task_id, cancel_token)
     return {"plan": plan, "results": [r.as_dict() for r in results]}
 
 
