@@ -31,7 +31,7 @@ import numpy as np
 from pypdf import PdfReader, PdfWriter
 
 from agentflow.persistence import store
-from agentflow.retrieval import chunking, vector
+from agentflow.retrieval import chunking, pdf_layout, trace, vector
 
 
 def _ensure_paddle_cache() -> None:
@@ -62,6 +62,77 @@ def allowed_levels(clearance):
     if clearance not in ACCESS_LEVELS:
         clearance = "public"
     return ACCESS_LEVELS[: ACCESS_LEVELS.index(clearance) + 1]
+
+
+def stable_document_key(name: str, folder_id, access_level: str = "public") -> str:
+    """Identity shared by all versions of one document (see store.stable_key)."""
+    return store.stable_key(name, folder_id, access_level)
+
+
+def _page_of(location: str) -> str:
+    match = re.search(r"page\s*(\d+)", location or "", re.IGNORECASE)
+    return match.group(1) if match else ""
+
+
+def _char_of(location: str) -> int:
+    match = re.search(r"char\s*(\d+)", location or "", re.IGNORECASE)
+    return int(match.group(1)) if match else 0
+
+
+def _map_chunk_locations(old_document_id: str, new_rows: list[tuple]) -> list[tuple[str, str]]:
+    """Best-effort old->new location pairs so historical citations still resolve.
+
+    Prefer the same page and the nearest char offset; fall back to the nearest
+    offset anywhere in the new version so every old link still opens something.
+    """
+    old = store.rows("SELECT location FROM chunks WHERE document_id=?", (old_document_id,))
+    pairs: list[tuple[str, str]] = []
+    for row in old:
+        old_location = row["location"]
+        old_page, old_char = _page_of(old_location), _char_of(old_location)
+        same_page = [r for r in new_rows if _page_of(r[2]) == old_page] if old_page else []
+        candidates = same_page or new_rows
+        if not candidates:
+            continue
+        best = min(candidates, key=lambda r: abs(_char_of(r[2]) - old_char))
+        pairs.append((old_location, best[2]))
+    return pairs
+
+
+_TABLE_LINE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
+_CAPTION_LABEL = re.compile(r"^\s*(?:图|表|Figure|Fig\.?|Table)\s*\d+(?:[.-]\d+)?", re.IGNORECASE)
+
+
+def _classify_block(text: str) -> tuple[str, str]:
+    """Deterministic block typing for a chunk (table / caption / formula / text)."""
+    label_match = _CAPTION_LABEL.match(text or "")
+    if label_match:
+        return "caption", label_match.group().strip()
+    if len(_TABLE_LINE.findall(text or "")) >= 2:
+        return "table", ""
+    symbols = sum((text or "").count(sym) for sym in "=≈≤≥∑∫±×÷")
+    if symbols >= 3 and len(text or "") < 200:
+        return "formula", ""
+    return "text", ""
+
+
+def read_page(document_id: str, page, clearance: str = "public") -> dict:
+    """Return every chunk and layout element on one page (page-level tool)."""
+    number = int(page)
+    allowed = allowed_levels(clearance)
+    marks = ",".join("?" for _ in allowed)
+    chunks = store.rows(
+        f"""SELECT c.id,c.location,c.body,c.heading,c.heading_path,c.block_type,
+                    c.element_label,d.name AS document,d.owner,d.pdf_type
+             FROM chunks c JOIN documents d ON d.id=c.document_id
+             WHERE c.document_id=? AND (c.location LIKE ? OR c.location=?)
+               AND d.access_level IN ({marks}) AND d.superseded=0
+             ORDER BY c.start""",
+        (document_id, f"%page {number},%", f"page {number}", *allowed))
+    elements = [e for e in store.list_document_elements(document_id)
+                if e["page"] in (number, 0)]
+    return {"document_id": document_id, "page": number,
+            "chunks": [dict(r) for r in chunks], "elements": elements}
 
 
 def segment(text: str) -> list[str]:
@@ -247,10 +318,10 @@ def parse(name: str, content: bytes):
         #   3. native text + PaddleOCR (last resort)
         parts = _fitz_markdown_parts(content)
         if parts:
-            return parts
+            return [(loc, clean_picture_text(t)) for loc, t in parts]
         parts = _pdf_markdown_parts(content)
         if parts:
-            return parts
+            return [(loc, clean_picture_text(t)) for loc, t in parts]
         parts = []
         for i, page in enumerate(PdfReader(io.BytesIO(content)).pages):
             text = page.extract_text() or ""
@@ -265,7 +336,7 @@ def parse(name: str, content: bytes):
                         parts.append((f"page {i + 1} (OCR)", recognized))
                         continue
             parts.append((f"page {i + 1}", text))
-        return parts
+        return [(loc, clean_picture_text(t)) for loc, t in parts]
     if suffix == ".docx":
         with ZipFile(io.BytesIO(content)) as archive:
             root = ElementTree.fromstring(archive.read("word/document.xml"))
@@ -305,12 +376,166 @@ def _rerank(query: str, documents: list[str], top_n: int | None = None):
 
 
 # ---------------------------------------------------------------- indexing
-def add_document(folder_id, name, content, access_level="public", on_progress=None):
+def images_dir() -> Path:
+    """Directory for content-addressed figure PNGs referenced from Markdown."""
+    directory = store.DB_PATH.parent / "images"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def extract_image_asset(content: bytes, element: dict) -> str | None:
+    """Render a figure region to a content-addressed PNG; return its URL path.
+
+    Reuses identical crops across documents by hashing the PNG bytes, so
+    re-parsing is idempotent and storage stays bounded.
+    """
+    png = pdf_layout.image_element(content, element)
+    if not png:
+        return None
+    digest = hashlib.sha256(png).hexdigest()[:24]
+    target = images_dir() / f"{digest}.png"
+    if not target.exists():
+        target.write_bytes(png)
+    return f"/api/images/{digest}.png"
+
+
+# Markdown emitted for one layout element, kept compact so it reads naturally
+# inside the parsed-text view instead of dumping raw OCR noise into the body.
+def element_markdown(element: dict, image_url: str | None = None) -> str:
+    kind = element.get("kind")
+    label = (element.get("label") or "").strip()
+    body = (element.get("body") or "").strip()
+    if kind == "figure":
+        caption = label or "图"
+        if image_url:
+            text = f"\n\n![{caption}]({image_url})\n"
+        else:
+            text = f"\n\n> **[{caption}]** 图片区域（见 PDF 原件）\n"
+        if body:
+            text += f"> OCR：{body[:400].replace(chr(10), ' ')}\n"
+        return text
+    if kind == "table":
+        if not body:
+            return ""
+        text = f"\n\n> **[{label or '表格'}]**\n\n"
+        return text + body[:2000] + "\n"
+    if kind == "formula":
+        if not body:
+            return ""
+        lines = [line.strip() for line in body.splitlines() if line.strip()]
+        return "\n\n> **公式**\n" + "\n".join(f"> {line}" for line in lines[:12]) + "\n"
+    return ""
+
+
+_PICTURE_TEXT_BLOCK = re.compile(
+    r"<!--\s*Start of picture text\s*-->([\s\S]*?)<!--\s*End of picture text\s*-->",
+    re.IGNORECASE,
+)
+# pymupdf4llm inlines the text layer of image-embedded formulas with these
+# artefacts. The glyph itself is usually still readable, just wrapped badly.
+_PICTURE_ARTEFACTS = {
+    "\ufffd": "∑",   # replacement char often stands in for the summation sign
+    "◆": "∑",
+    "□": "∑",
+}
+# Math signs that distinguish a real equation from a figure's text labels.
+_MATH_SIGNS = re.compile(r"[=≈∝∑∈≤≥≠⊺⊥∫∂√]|\\times|\bexp\b|\bsoftmax\b", re.IGNORECASE)
+
+
+def clean_picture_text(text: str) -> str:
+    """Turn pymupdf4llm's ``picture text`` HTML blocks into readable Markdown.
+
+    The blocks carry HTML comments and ``<br>`` separators that ReactMarkdown
+    escapes into literal text, and the summation glyph arrives as a replacement
+    character. Each block becomes a quoted, line-separated formula so the
+    reader shows the expression instead of raw markup.
+    """
+    def _replace(match: re.Match) -> str:
+        inner = match.group(1)
+        inner = re.sub(r"<br\s*/?>", "\n", inner, flags=re.IGNORECASE)
+        inner = re.sub(r"<!--[\s\S]*?-->", "", inner)
+        for bad, good in _PICTURE_ARTEFACTS.items():
+            inner = inner.replace(bad, good)
+        lines = [line.strip() for line in inner.splitlines() if line.strip()]
+        if not lines:
+            return ""
+        heading = "公式" if _MATH_SIGNS.search(inner) else "图中文字"
+        return f"\n\n> **{heading}（图片内文本）**\n" + "\n".join(f"> {line}" for line in lines) + "\n"
+
+    text = _PICTURE_TEXT_BLOCK.sub(_replace, text)
+    # pymupdf4llm also uses <br> for line breaks inside Markdown table cells;
+    # a newline there would break the row, so collapse every <br> on table
+    # rows to a space (a row may contain several).
+    lines = []
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("|"):
+            line = re.sub(r"<br\s*/?>", " ", line, flags=re.IGNORECASE)
+        lines.append(line)
+    return "".join(lines)
+
+
+def enrich_parts_with_elements(content: bytes, parts: list[tuple[str, str]],
+                               elements: list[dict]) -> list[tuple[str, str]]:
+    """Append figure/table/formula Markdown to the matching page's part.
+
+    Elements on a page are grouped and appended in reading order after that
+    page's extracted text. Page ``0`` elements (headers/footers) are ignored.
+    Returns a new list; the input is not mutated.
+    """
+    if not elements:
+        return parts
+    by_page: dict[int, list[str]] = {}
+    for element in elements:
+        kind = element.get("kind")
+        if kind not in {"figure", "table", "formula"}:
+            continue
+        page = int(element.get("page") or 0)
+        if page < 1:
+            continue
+        url = extract_image_asset(content, element) if kind == "figure" else None
+        fragment = element_markdown(element, url)
+        if fragment.strip():
+            by_page.setdefault(page, []).append(fragment)
+    if not by_page:
+        return parts
+    result: list[tuple[str, str]] = []
+    seen_pages: set[int] = set()
+    for location, text in parts:
+        match = re.search(r"page\s*(\d+)", location, re.IGNORECASE)
+        page = int(match.group(1)) if match else 0
+        extra = by_page.get(page)
+        if extra:
+            text = text.rstrip() + "\n" + "".join(extra)
+            seen_pages.add(page)
+        result.append((location, text))
+    # Elements referencing a page with no text part (rare) go to a trailing part.
+    orphan = "".join(fragment for page, fragments in by_page.items()
+                     if page not in seen_pages for fragment in fragments)
+    if orphan.strip():
+        result.append(("layout elements", orphan.strip()))
+    return result
+
+
+def add_document(folder_id, name, content, access_level="public", on_progress=None, owner=""):
     if access_level not in ACCESS_LEVELS:
         access_level = "public"
     if on_progress:
         on_progress("解析文档结构")
     parts = parse(name, content)
+    ext = Path(name).suffix.lower() or ".txt"
+    # Analyze PDF layout before chunking so figures/tables/formulas can be
+    # injected into the Markdown body: both the reader and retrieval then see
+    # the same enriched text. Non-PDF and analysis failures keep raw parts.
+    pdf_meta: dict = {}
+    elements: list[dict] = []
+    if ext == ".pdf":
+        if on_progress:
+            on_progress("识别版面元素")
+        try:
+            pdf_meta, elements = pdf_layout.analyze(content)
+        except Exception as exc:
+            pdf_meta = {"type": "unknown", "reason": str(exc)[:200]}
+        parts = enrich_parts_with_elements(content, parts, elements)
     body = "\n".join(text for _, text in parts)
     if not body.strip():
         raise ValueError("No extractable text found")
@@ -325,9 +550,12 @@ def add_document(folder_id, name, content, access_level="public", on_progress=No
         "AND access_level=? AND folder_id IS ? AND superseded=0 "
         "ORDER BY version DESC LIMIT 1",
         (name, access_level, folder_id))
+    key = stable_document_key(name, folder_id, access_level)
+    old_document_id = None
     if existing:
         if existing["content_hash"] == content_hash:
             return existing["id"]
+        old_document_id = existing["id"]
         doc_id = store.new_id()
         version = (existing["version"] or 1) + 1
         with store.db() as c:
@@ -337,7 +565,6 @@ def add_document(folder_id, name, content, access_level="public", on_progress=No
         doc_id = store.new_id()
         version = 1
     # Save the original file verbatim so the reader can show the PDF/MD/TXT.
-    ext = Path(name).suffix.lower() or ".txt"
     originals_dir = store.DB_PATH.parent / "originals"
     originals_dir.mkdir(parents=True, exist_ok=True)
     (originals_dir / f"{doc_id}{ext}").write_bytes(content)
@@ -372,22 +599,33 @@ def add_document(folder_id, name, content, access_level="public", on_progress=No
                                      json.dumps(list(prefix), ensure_ascii=False)))
                 parent_id = section_ids[prefix]
             section_id = section_ids[path]
+        block_type, element_label = _classify_block(ch.text)
         chunk_rows.append((store.new_id(), doc_id,
                            f"{ch.location}, char {ch.start + 1}", ch.text,
                            ch.heading, ch.start, ch.end, segment_text(ch.text),
                            ch.heading_level, json.dumps(ch.heading_path, ensure_ascii=False),
-                           section_id))
+                           section_id, block_type, element_label))
+    # pdf_meta / elements were computed before chunking (see above) so the
+    # enriched body and the addressable elements stay in sync.
     with store.db() as c:
         c.execute("INSERT INTO documents(id,folder_id,name,body,access_level,content_hash,original_ext,"
-                  "version,updated_at,superseded) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                  "version,updated_at,superseded,stable_key,owner,pdf_type,layout_meta) "
+                  "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (doc_id, folder_id, name, body, access_level, content_hash, ext,
-                   version, now, 0))
+                   version, now, 0, key, str(owner or ""), pdf_meta.get("type"),
+                   json.dumps(pdf_meta, ensure_ascii=False)))
         for row in sections:
             c.execute("INSERT INTO sections(id,document_id,parent_id,level,title,path) "
                       "VALUES(?,?,?,?,?,?)", row)
         for row in chunk_rows:
             c.execute("INSERT INTO chunks(id,document_id,location,body,heading,start,end,body_seg,"
-                      "heading_level,heading_path,section_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)", row)
+                      "heading_level,heading_path,section_id,block_type,element_label) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
+    if elements:
+        store.write_document_elements(doc_id, elements)
+    if old_document_id:
+        pairs = _map_chunk_locations(old_document_id, chunk_rows)
+        store.record_chunk_aliases(old_document_id, doc_id, pairs)
     # Batch embedding (one API call), best-effort.
     if embeddings_available() and chunk_rows:
         if on_progress:
@@ -476,6 +714,7 @@ def _bm25(query: str, allowed: list[str], marks: str, limit: int) -> list[dict]:
     return [dict(r) for r in store.rows(
         f"""SELECT c.id,d.id AS document_id,d.name AS document,c.location,c.body,
                    c.heading,c.start,c.end,c.heading_level,c.heading_path,
+                   c.block_type,c.element_label,
                    bm25(chunk_search_zh) AS rank
             FROM chunk_search_zh JOIN chunks c ON c.rowid=chunk_search_zh.rowid
             JOIN documents d ON d.id=c.document_id
@@ -486,7 +725,8 @@ def _bm25(query: str, allowed: list[str], marks: str, limit: int) -> list[dict]:
 def _vector(query: str, allowed: list[str], marks: str, limit: int) -> list[dict]:
     rows = store.rows(
         f"""SELECT e.chunk_id,e.dim,e.vector,d.id AS document_id,d.name AS document,
-                   c.location,c.body,c.heading,c.start,c.end,c.heading_level,c.heading_path
+                   c.location,c.body,c.heading,c.start,c.end,c.heading_level,c.heading_path,
+                   c.block_type,c.element_label
             FROM chunk_embeddings e JOIN chunks c ON c.id=e.chunk_id
             JOIN documents d ON d.id=c.document_id
             WHERE d.access_level IN ({marks}) AND d.superseded=0""", tuple(allowed))
@@ -508,7 +748,8 @@ def _vector(query: str, allowed: list[str], marks: str, limit: int) -> list[dict
         hits.append({"id": chunk_id, "document_id": r["document_id"], "document": r["document"],
                      "location": r["location"], "body": r["body"], "heading": r["heading"],
                      "start": r["start"], "end": r["end"], "rank": score,
-                     "heading_level": r["heading_level"], "heading_path": r["heading_path"]})
+                     "heading_level": r["heading_level"], "heading_path": r["heading_path"],
+                     "block_type": r["block_type"], "element_label": r["element_label"]})
     return hits
 
 
@@ -543,6 +784,7 @@ def _neighbors(document_id: str, chunk_id: str, start: int, heading: str) -> lis
         rows = store.rows(
             """SELECT c.id,d.id AS document_id,d.name AS document,c.location,c.body,
                       c.heading,c.start,c.end,c.heading_level,c.heading_path,
+                      c.block_type,c.element_label,
                       0.0 AS rank
                FROM chunks c JOIN documents d ON d.id=c.document_id
                WHERE c.document_id=? AND c.id != ? AND c.heading=?
@@ -551,6 +793,7 @@ def _neighbors(document_id: str, chunk_id: str, start: int, heading: str) -> lis
         rows = store.rows(
             """SELECT c.id,d.id AS document_id,d.name AS document,c.location,c.body,
                       c.heading,c.start,c.end,c.heading_level,c.heading_path,
+                      c.block_type,c.element_label,
                       0.0 AS rank
                FROM chunks c JOIN documents d ON d.id=c.document_id
                WHERE c.document_id=? AND c.id != ?
@@ -558,14 +801,59 @@ def _neighbors(document_id: str, chunk_id: str, start: int, heading: str) -> lis
     return [dict(r) for r in rows]
 
 
+def _trace_hits(hits: list[dict], n: int = 5) -> list[dict]:
+    """Compact JSON-safe stage snapshot (scores may be numpy scalars)."""
+    return [{"document_id": h.get("document_id"), "document": h.get("document"),
+             "location": h.get("location"), "score": round(float(h.get("rank") or 0.0), 5)}
+            for h in hits[:n]]
+
+
+def _chunks_from_pages(page_hits: list[dict], clearance: str, limit: int) -> list[dict]:
+    """Turn coarse page-vector hits into concrete chunk evidence.
+
+    Long PDFs can match a page semantically while no individual chunk matches.
+    Without this bridge ``viking.search``'s page leg is computed and discarded;
+    here it becomes a usable fallback instead of a dead signal.
+    """
+    out: list[dict] = []
+    seen: set[str] = set()
+    for hit in page_hits[:3]:
+        number = _page_of(hit["page_location"])
+        if not number:
+            continue
+        data = read_page(hit["document_id"], number, clearance)
+        for ch in data["chunks"]:
+            if ch["id"] in seen:
+                continue
+            seen.add(ch["id"])
+            out.append({"id": ch["id"], "document_id": data["document_id"],
+                        "document": ch["document"], "location": ch["location"],
+                        "body": ch["body"], "heading": ch["heading"],
+                        "start": ch.get("start", 0), "end": ch.get("end", 0),
+                        "rank": float(hit["rank"]),
+                        "heading_level": ch.get("heading_level", 0),
+                        "heading_path": ch.get("heading_path", ""),
+                        "block_type": ch.get("block_type", "text"),
+                        "element_label": ch.get("element_label", "")})
+            if len(out) >= limit:
+                return out
+    return out
+
+
 def search(query, limit=5, clearance="public"):
     allowed = allowed_levels(clearance)
     marks = ",".join("?" for _ in allowed)
     recall = max(limit * 4, 20)
+    trace.emit("retrieval.start", query=query, limit=limit, clearance=clearance,
+               vector_enabled=embeddings_available())
     bm25_hits = _bm25(query, allowed, marks, recall)
+    trace.emit("retrieval.bm25", count=len(bm25_hits), top=_trace_hits(bm25_hits))
     vector_hits = _vector(query, allowed, marks, recall) if embeddings_available() else []
+    trace.emit("retrieval.vector", count=len(vector_hits), top=_trace_hits(vector_hits))
     fused = _rrf(bm25_hits, vector_hits)
+    trace.emit("retrieval.rrf", count=len(fused), top=_trace_hits(fused))
     # Rerank the fused shortlist with the API cross-encoder (best-effort).
+    reranked = False
     if fused and embeddings_available():
         try:
             docs = [h["body"] for h in fused]
@@ -575,11 +863,29 @@ def search(query, limit=5, clearance="public"):
             if rerank_scores:
                 for i, h in enumerate(fused):
                     if i in rerank_scores:
-                        h["rank"] = rerank_scores[i]
+                        h["rank"] = float(rerank_scores[i])
                 fused = sorted(fused, key=lambda h: -h["rank"])
+                reranked = True
         except Exception:
             pass
-    return _adjacent(fused, limit)
+    trace.emit("retrieval.rerank", applied=reranked, top=_trace_hits(fused))
+    result = _adjacent(fused, limit)
+    trace.emit("retrieval.final", count=len(result), top=_trace_hits(result))
+    # Page-level vectors are an independent coarse locator. Compute them only
+    # when chunk retrieval found nothing: doing it on every search would add an
+    # extra embedding API call per query (deep search runs 2-4 variants), and
+    # viking.search already reports the page leg on the normal path. Here it
+    # becomes a real fallback instead of a dead signal.
+    if not result and embeddings_available():
+        page_hits = search_pages(query, clearance, limit)
+        trace.emit("retrieval.pages", count=len(page_hits),
+                   top=[{"document_id": p["document_id"],
+                         "page_location": p["page_location"],
+                         "score": round(float(p["rank"]), 5)} for p in page_hits[:5]])
+        if page_hits:
+            result = _chunks_from_pages(page_hits, clearance, limit)
+            trace.emit("retrieval.page_fallback", count=len(result), top=_trace_hits(result))
+    return result
 
 
 def search_pages(query: str, clearance: str = "public", limit: int = 5) -> list[dict]:

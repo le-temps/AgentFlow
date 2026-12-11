@@ -1,5 +1,6 @@
 """SQLite-backed task, document, and event storage."""
 
+import hashlib
 import json
 import os
 import re
@@ -9,6 +10,18 @@ from contextlib import contextmanager
 from pathlib import Path
 
 DB_PATH = Path(os.getenv("AGENTFLOW_DATA_DIR", "data")) / "agentflow.sqlite3"
+
+
+def stable_key(name: str, folder_id: str | None, access_level: str = "public") -> str:
+    """Identity shared by every version of one document.
+
+    A re-upload creates a fresh ``documents.id`` but keeps this key, so old
+    citation links, favourites and eval cases can still be resolved to the
+    current version. Folder and clearance are part of the identity because the
+    same filename may legitimately exist at different access levels.
+    """
+    raw = f"{(name or '').strip().lower()}|{folder_id or ''}|{access_level or 'public'}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
 @contextmanager
@@ -204,6 +217,20 @@ def init():
         CREATE TABLE IF NOT EXISTS feishu_chats (
           chat_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,
           updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS chunk_aliases (
+          old_document_id TEXT NOT NULL, old_location TEXT NOT NULL,
+          new_document_id TEXT NOT NULL, new_location TEXT NOT NULL,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY(old_document_id, old_location));
+        CREATE TABLE IF NOT EXISTS document_elements (
+          id TEXT PRIMARY KEY,
+          document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          page INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL,
+          label TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
+          bbox TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX IF NOT EXISTS idx_document_elements_doc
+          ON document_elements(document_id,page);
         """)
         c.execute("INSERT OR IGNORE INTO workspaces(id,name) VALUES('agentflow','AgentFlow')")
         workspace_columns = {row["name"] for row in c.execute("PRAGMA table_info(workspaces)")}
@@ -219,7 +246,9 @@ def init():
                           ("body_seg", "TEXT NOT NULL DEFAULT ''"),
                           ("heading_level", "INTEGER NOT NULL DEFAULT 0"),
                           ("heading_path", "TEXT NOT NULL DEFAULT ''"),
-                          ("section_id", "TEXT")):
+                          ("section_id", "TEXT"),
+                          ("block_type", "TEXT NOT NULL DEFAULT 'text'"),
+                          ("element_label", "TEXT NOT NULL DEFAULT ''")):
             if name not in chunk_columns:
                 c.execute(f"ALTER TABLE chunks ADD COLUMN {name} {ddl}")
         import_columns = {row["name"] for row in c.execute("PRAGMA table_info(document_imports)")}
@@ -273,6 +302,19 @@ def init():
             c.execute("ALTER TABLE documents ADD COLUMN updated_at TEXT")
         if "superseded" not in doc_columns:
             c.execute("ALTER TABLE documents ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0")
+        for name, ddl in (("stable_key", "TEXT"),
+                          ("owner", "TEXT NOT NULL DEFAULT ''"),
+                          ("pdf_type", "TEXT"),
+                          ("layout_meta", "TEXT NOT NULL DEFAULT '{}'")):
+            if name not in doc_columns:
+                c.execute(f"ALTER TABLE documents ADD COLUMN {name} {ddl}")
+        # Backfill the stable identity for rows created before versioning existed.
+        legacy = c.execute("SELECT id,name,folder_id,access_level FROM documents "
+                           "WHERE stable_key IS NULL OR stable_key=''").fetchall()
+        for row in legacy:
+            c.execute("UPDATE documents SET stable_key=? WHERE id=?",
+                      (stable_key(row["name"], row["folder_id"], row["access_level"]),
+                       row["id"]))
         doc_columns = {row["name"] for row in c.execute("PRAGMA table_info(documents)")}
         job_columns = {row["name"] for row in c.execute("PRAGMA table_info(worker_jobs)")}
         if "cancel_requested" not in job_columns:
@@ -693,3 +735,96 @@ def feishu_chat_set(chat_id, task_id):
     run("INSERT INTO feishu_chats(chat_id,task_id) VALUES(?,?) "
         "ON CONFLICT(chat_id) DO UPDATE SET task_id=excluded.task_id, "
         "updated_at=CURRENT_TIMESTAMP", (chat_id, task_id))
+
+
+# ---------------------------------------------------------------- stable citations
+def resolve_document_id(doc_id: str) -> str:
+    """Map a superseded document id to the current version of the same identity."""
+    row = one("SELECT id,stable_key,superseded FROM documents WHERE id=?", (doc_id,))
+    if not row or not row["superseded"] or not row["stable_key"]:
+        return doc_id
+    current = one("SELECT id FROM documents WHERE stable_key=? AND superseded=0 "
+                  "ORDER BY version DESC LIMIT 1", (row["stable_key"],))
+    return current["id"] if current else doc_id
+
+
+def record_chunk_aliases(old_document_id: str, new_document_id: str,
+                         pairs: list[tuple[str, str]]) -> int:
+    """Persist old->new chunk locations so historical citations stay clickable."""
+    if not pairs:
+        return 0
+    with db() as c:
+        for old_location, new_location in pairs:
+            c.execute("INSERT OR REPLACE INTO chunk_aliases"
+                      "(old_document_id,old_location,new_document_id,new_location) "
+                      "VALUES(?,?,?,?)",
+                      (old_document_id, old_location, new_document_id, new_location))
+    return len(pairs)
+
+
+def resolve_chunk(doc_id: str, location: str) -> tuple[dict | None, dict]:
+    """Resolve a possibly-stale ``(document_id, location)`` citation.
+
+    When the citation points at a superseded version, prefer the *current*
+    version's chunk so old links open fresh evidence. Falls back to the legacy
+    row, then to recorded chunk aliases, then to a page-level fallback. Returns
+    the chunk plus a resolution report so callers can show what happened.
+    """
+    current_id = resolve_document_id(doc_id)
+    target = current_id if current_id != doc_id else doc_id
+    exact = one("SELECT body,location FROM chunks WHERE document_id=? AND location=?",
+                (target, location))
+    if exact:
+        return exact, {"resolved_by": "current_version" if target != doc_id else "exact",
+                       "document_id": target, "from_document_id": doc_id}
+    if target != doc_id:
+        legacy = one("SELECT body,location FROM chunks WHERE document_id=? AND location=?",
+                     (doc_id, location))
+        if legacy:
+            return legacy, {"resolved_by": "legacy", "document_id": doc_id,
+                            "from_document_id": doc_id}
+    alias = one("SELECT new_document_id,new_location FROM chunk_aliases "
+                "WHERE old_document_id=? AND old_location=?", (doc_id, location))
+    if alias:
+        aliased = one("SELECT body,location FROM chunks WHERE document_id=? AND location=?",
+                      (alias["new_document_id"], alias["new_location"]))
+        if aliased:
+            return aliased, {"resolved_by": "alias", "document_id": alias["new_document_id"],
+                             "from_document_id": doc_id}
+    page = re.search(r"page\s*(\d+)", location or "", re.IGNORECASE)
+    if page:
+        candidate = one("SELECT body,location FROM chunks WHERE document_id=? "
+                        "AND location LIKE ? ORDER BY start LIMIT 1",
+                        (target, f"%page {page.group(1)}%"))
+        if candidate:
+            return candidate, {"resolved_by": "page_fallback", "document_id": target,
+                               "from_document_id": doc_id}
+    return None, {"resolved_by": "unresolved", "document_id": target,
+                  "from_document_id": doc_id}
+
+
+# ---------------------------------------------------------------- layout elements
+def write_document_elements(doc_id: str, elements: list[dict]) -> int:
+    """Replace a document's structured layout elements (idempotent)."""
+    with db() as c:
+        c.execute("DELETE FROM document_elements WHERE document_id=?", (doc_id,))
+        for element in elements:
+            c.execute("INSERT INTO document_elements"
+                      "(id,document_id,page,kind,label,body,bbox) VALUES(?,?,?,?,?,?,?)",
+                      (new_id(), doc_id, int(element.get("page") or 0),
+                       str(element.get("kind") or "unknown"),
+                       str(element.get("label") or ""), str(element.get("body") or ""),
+                       json.dumps(element.get("bbox") or [], ensure_ascii=False)))
+    return len(elements)
+
+
+def list_document_elements(doc_id: str, kinds: list[str] | None = None) -> list[dict]:
+    """Return a document's layout elements, optionally filtered by kind."""
+    sql = ("SELECT page,kind,label,body,bbox FROM document_elements "
+           "WHERE document_id=?")
+    params: list = [doc_id]
+    if kinds:
+        sql += " AND kind IN (" + ",".join("?" for _ in kinds) + ")"
+        params.extend(kinds)
+    sql += " ORDER BY page,rowid"
+    return rows(sql, tuple(params))

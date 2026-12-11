@@ -1,10 +1,11 @@
 """Agentic search: query rewrite + evidence sufficiency + gap-driven iteration.
 
 The Deep Path of the retrieval layer, an agentic search controller: rewrite the
-query into retrieval variants, judge whether the merged
-evidence actually covers the question, and re-search only for explicit gaps
-(bounded rounds). Every model call degrades gracefully — without an API key the
-deep search collapses to the ordinary hybrid search.
+query into retrieval variants, judge whether the merged evidence actually
+covers the question, and re-search only for explicit gaps (bounded rounds).
+Every stage reports a structured trace record when a task sink is installed;
+every model call degrades gracefully — without an API key the deep search
+collapses to the ordinary hybrid search.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from __future__ import annotations
 import json
 import os
 
-from agentflow.retrieval import knowledge
+from agentflow.retrieval import knowledge, trace
 
 
 def model_available() -> bool:
@@ -34,12 +35,15 @@ def rewrite_query(query: str) -> list[str]:
     )
     try:
         variants = _parse_json(gateway.model(prompt))
-    except Exception:
+    except Exception as exc:
+        trace.emit("query.rewrite_failed", error=str(exc)[:200], fallback=[query])
         return [query]
     if not isinstance(variants, list):
         return [query]
     cleaned = [str(v).strip() for v in variants if str(v).strip()]
-    return cleaned[:4] or [query]
+    result = cleaned[:4] or [query]
+    trace.emit("query.rewrite", original=query, variants=result)
+    return result
 
 
 def assess_sufficiency(query: str, evidence: list[dict]) -> dict:
@@ -54,12 +58,16 @@ def assess_sufficiency(query: str, evidence: list[dict]) -> dict:
     )
     try:
         verdict = _parse_json(gateway.model(prompt))
-    except Exception:
+    except Exception as exc:
+        trace.emit("evidence.sufficiency_failed", error=str(exc)[:200])
         return {"sufficient": True, "gaps": []}
     if not isinstance(verdict, dict):
         return {"sufficient": True, "gaps": []}
-    return {"sufficient": bool(verdict.get("sufficient", True)),
-            "gaps": [str(g).strip() for g in (verdict.get("gaps") or []) if str(g).strip()]}
+    result = {"sufficient": bool(verdict.get("sufficient", True)),
+              "gaps": [str(g).strip() for g in (verdict.get("gaps") or []) if str(g).strip()]}
+    trace.emit("evidence.sufficiency", sufficient=result["sufficient"],
+               gaps=result["gaps"], evidence_count=len(evidence))
+    return result
 
 
 def search_deep(query: str, limit: int = 5, clearance: str = "public", max_rounds: int = 2):
@@ -69,6 +77,7 @@ def search_deep(query: str, limit: int = 5, clearance: str = "public", max_round
     """
     if not model_available():
         return knowledge.search(query, limit, clearance)
+    trace.emit("retrieval.deep.start", query=query, max_rounds=max_rounds)
     queries = [query]
     try:
         queries = rewrite_query(query) or [query]
@@ -76,15 +85,21 @@ def search_deep(query: str, limit: int = 5, clearance: str = "public", max_round
         queries = [query]
     evidence: dict[str, dict] = {}
     for q in queries[:4]:
-        for hit in knowledge.search(q, limit, clearance):
+        hits = knowledge.search(q, limit, clearance)
+        trace.emit("retrieval.deep.variant", variant=q, hits=len(hits))
+        for hit in hits:
             evidence[hit["id"]] = hit
     if max_rounds > 1:
         try:
             verdict = assess_sufficiency(query, list(evidence.values()))
             if not verdict["sufficient"] and verdict["gaps"]:
                 for gap in verdict["gaps"][:2]:
-                    for hit in knowledge.search(gap, limit, clearance):
+                    gap_hits = knowledge.search(gap, limit, clearance)
+                    trace.emit("retrieval.deep.gap", gap=gap, hits=len(gap_hits))
+                    for hit in gap_hits:
                         evidence[hit["id"]] = hit
         except Exception:
             pass
-    return sorted(evidence.values(), key=lambda h: -(h.get("rank") or 0.0))[:limit]
+    result = sorted(evidence.values(), key=lambda h: -(h.get("rank") or 0.0))[:limit]
+    trace.emit("retrieval.deep.result", count=len(result))
+    return result

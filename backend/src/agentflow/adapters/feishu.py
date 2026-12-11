@@ -347,7 +347,8 @@ def _handle_message(chat_id: str, text: str, message_id: str, chat_lock, engine,
     with chat_lock:
         task_id = store.feishu_chat_task(chat_id)
         if task_id is None or store.one("SELECT id FROM tasks WHERE id=?", (task_id,)) is None:
-            task_id = engine.create(text, mode="agent", permission_mode=PERMISSION_MODE)
+            task_id = engine.create(text, mode="agent", permission_mode=PERMISSION_MODE,
+                                    origin="feishu")
             store.feishu_chat_set(chat_id, task_id)
         else:
             engine.receive_message(task_id, text, mode="agent")

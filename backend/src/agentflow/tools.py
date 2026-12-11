@@ -317,6 +317,9 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
             "sections": [{"uri": a["uri"], "document_id": a["document_id"], "level": a["level"],
                           "title": a["title"], "document": a["document"], "abstract": a["abstract"]}
                          for a in res["abstracts"]],
+            "pages": [{"document_id": p["document_id"], "document": p["document"],
+                       "page_location": p["page_location"], "score": round(float(p["rank"]), 5)}
+                      for p in res["pages"]],
         }
 
     def list_sections(args):
@@ -335,9 +338,60 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
             return {"error": f"no object at uri {args['uri']}"}
         return obj
 
+    # ---- page-level / layout-element / stable-citation tools ----------------
+    def _visible_document(document_id):
+        allowed = knowledge.allowed_levels(clearance)
+        marks = ",".join("?" for _ in allowed)
+        return store.one(
+            "SELECT id,name,access_level,owner,pdf_type FROM documents "
+            f"WHERE id=? AND superseded=0 AND access_level IN ({marks})",
+            (document_id, *allowed))
+
+    def read_page_tool(args):
+        doc = _visible_document(args["document_id"])
+        if not doc:
+            return {"error": "document not found or not accessible at this clearance"}
+        try:
+            return knowledge.read_page(doc["id"], args["page"], clearance)
+        except (TypeError, ValueError) as exc:
+            return {"error": f"invalid page: {exc}"}
+
+    def search_pages_tool(args):
+        return knowledge.search_pages(args["query"], clearance,
+                                      max(1, min(args.get("limit", 5), 10)))
+
+    def _elements_tool(args, kinds, label):
+        doc = _visible_document(args["document_id"])
+        if not doc:
+            return {"error": "document not found or not accessible at this clearance"}
+        elements = store.list_document_elements(doc["id"], kinds=kinds)
+        wanted = str(args.get("label") or "").strip().lower()
+        if wanted:
+            elements = [e for e in elements if wanted in (e["label"] or "").lower()]
+        page = args.get("page")
+        if page is not None:
+            try:
+                number = int(page)
+                elements = [e for e in elements if e["page"] in (number, 0)]
+            except (TypeError, ValueError):
+                pass
+        return {"document": doc["name"], "kind": label, "count": len(elements),
+                "elements": elements[:20]}
+
+    def quote_source_tool(args):
+        doc = _visible_document(args["document_id"])
+        if not doc:
+            return {"error": "document not found or not accessible at this clearance"}
+        chunk, resolution = store.resolve_chunk(doc["id"], args["location"])
+        if not chunk:
+            return {"error": "no chunk at that location", "resolution": resolution}
+        return {"document": doc["name"], "location": chunk["location"],
+                "quote": chunk["body"][:1500], "resolution": resolution}
+
     registry.register(python_harness.Tool(
-        "search_knowledge", "Search the knowledge base across chunks AND section summaries. "
-        "Returns URIs that can be passed to list_sections / grep_section / read_section for navigation.",
+        "search_knowledge", "Search the knowledge base across chunks AND section summaries AND "
+        "page-level vectors. URIs can be passed to list_sections / grep_section / read_section; "
+        "page hits can be opened with read_page.",
         {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
          "required": ["query"], "additionalProperties": False}, search_knowledge))
     registry.register(python_harness.Tool(
@@ -360,6 +414,40 @@ def personal_tools(task_id, clearance, pre_approved=None, emit=None, model=None,
         {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
          "required": ["query"], "additionalProperties": False},
         lambda args: viking.retrieve_adaptive(args["query"], clearance, args.get("limit", 5))))
+    registry.register(python_harness.Tool(
+        "read_page", "Read every chunk and layout element on one page of a document "
+        "(use after search_pages locates the right page; respects clearance).",
+        {"type": "object", "properties": {
+            "document_id": {"type": "string"}, "page": {"type": "integer"}},
+         "required": ["document_id", "page"], "additionalProperties": False}, read_page_tool))
+    registry.register(python_harness.Tool(
+        "search_pages", "Coarse semantic page search for long documents: find the relevant "
+        "page by its page-level vector, then call read_page to inspect it.",
+        {"type": "object", "properties": {"query": {"type": "string"},
+                                          "limit": {"type": "integer"}},
+         "required": ["query"], "additionalProperties": False}, search_pages_tool))
+    registry.register(python_harness.Tool(
+        "extract_table", "Return structured tables (labels and markdown rows) extracted from a PDF; "
+        "optionally filter by label or page.",
+        {"type": "object", "properties": {
+            "document_id": {"type": "string"}, "label": {"type": "string"},
+            "page": {"type": "integer"}},
+         "required": ["document_id"], "additionalProperties": False},
+        lambda args: _elements_tool(args, ["table"], "table")))
+    registry.register(python_harness.Tool(
+        "analyze_chart", "Return figure/chart/formula/caption regions extracted from a PDF "
+        "(optionally VLM-described); filter by label or page.",
+        {"type": "object", "properties": {
+            "document_id": {"type": "string"}, "label": {"type": "string"},
+            "page": {"type": "integer"}},
+         "required": ["document_id"], "additionalProperties": False},
+        lambda args: _elements_tool(args, ["figure", "formula", "caption"], "chart")))
+    registry.register(python_harness.Tool(
+        "quote_source", "Resolve a [document, location] citation to an exact evidence quote. "
+        "Automatically follows superseded versions and chunk aliases, so old links still work.",
+        {"type": "object", "properties": {
+            "document_id": {"type": "string"}, "location": {"type": "string"}},
+         "required": ["document_id", "location"], "additionalProperties": False}, quote_source_tool))
 
     registry.register(python_harness.Tool(
         "list_documents", "List the documents uploaded to the knowledge base",

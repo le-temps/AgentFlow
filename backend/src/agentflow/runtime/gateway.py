@@ -16,7 +16,7 @@ def _load_local_env():
     for line in path.read_text(encoding="utf-8").splitlines():
         key, separator, value = line.partition("=")
         key = key.strip()
-        if separator and (key.startswith("AGENTFLOW_MODEL_") or key.startswith("AGENTFLOW_EMBEDDING_") or key.startswith("AGENTFLOW_RERANK_") or key in {"AGENTFLOW_EXTERNAL_AGENTS", "AGENTFLOW_TIMEZONE", "AGENTFLOW_MCP_SERVERS"}) and key not in os.environ:
+        if separator and (key.startswith("AGENTFLOW_MODEL_") or key.startswith("AGENTFLOW_EMBEDDING_") or key.startswith("AGENTFLOW_RERANK_") or key.startswith("AGENTFLOW_VLM_") or key.startswith("AGENTFLOW_CLAIM_") or key in {"AGENTFLOW_EXTERNAL_AGENTS", "AGENTFLOW_TIMEZONE", "AGENTFLOW_MCP_SERVERS"}) and key not in os.environ:
             os.environ[key] = value.strip().strip('"').strip("'")
 
 
@@ -96,6 +96,32 @@ def embed(texts, model_name=None):
     with urllib.request.urlopen(request, timeout=90) as response:
         data = json.load(response)
     return [item.get("embedding") or [] for item in (data.get("data") or [])]
+
+
+def vision(prompt, images, model_name=None, timeout_seconds=None):
+    """Describe one or more PNG regions via an OpenAI-compatible vision model.
+
+    ``images`` are base64-encoded PNG payloads. Used only by the optional PDF
+    layout enhancement: when ``AGENTFLOW_VLM_MODEL`` is unset nothing calls it,
+    and any failure degrades to the extracted structure.
+    """
+    key = os.getenv("AGENTFLOW_MODEL_API_KEY")
+    if not key:
+        raise RuntimeError("Set AGENTFLOW_MODEL_API_KEY to use the vision model")
+    base = os.getenv("AGENTFLOW_MODEL_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    name = model_name or os.getenv("AGENTFLOW_VLM_MODEL", "gpt-4o-mini")
+    content = [{"type": "text", "text": prompt}]
+    for image in images:
+        content.append({"type": "image_url",
+                        "image_url": {"url": "data:image/png;base64," + image}})
+    payload = {"model": name, "messages": [{"role": "user", "content": content}],
+               "temperature": 0.2, "max_tokens": 800}
+    request = urllib.request.Request(
+        base + "/chat/completions", json.dumps(payload).encode(),
+        {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=min(timeout_seconds or 90, 90)) as response:
+        data = json.load(response)
+    return data["choices"][0]["message"]["content"]
 
 
 def rerank(query, documents, model_name=None, top_n=None):

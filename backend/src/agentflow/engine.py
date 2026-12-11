@@ -16,7 +16,7 @@ from agentflow.memory import goal
 
 from agentflow.persistence import store
 
-from agentflow.retrieval import knowledge
+from agentflow.retrieval import citations, conflicts, knowledge, trace
 
 from agentflow.runtime import compaction, harness, python_harness
 
@@ -43,6 +43,17 @@ def cancel(task_id: str, reason: str = "Turn cancelled") -> None:
 
 def emit(task_id, kind, **payload):
     store.event(task_id, kind, payload)
+
+
+def _trace_writer(task_id, stage, payload):
+    """Bridge retrieval-stage traces into the durable events log."""
+    try:
+        emit(task_id, "retrieval_stage", stage=stage, **payload)
+    except Exception:
+        pass
+
+
+trace.set_event_writer(_trace_writer)
 
 
 def _record_usage(task_id, outcome):
@@ -145,7 +156,7 @@ def invoke(task_id, role, input_text, on_delta=None, search=knowledge.search, ca
 
 
 def create(goal, require_plan_approval=False, access_level="public", mode="task",
-           workspace_id="agentflow", model_name=None, permission_mode="ask"):
+           workspace_id="agentflow", model_name=None, permission_mode="ask", origin=""):
     if mode not in {"auto", "agent", "chat", "task", "delegate"}:
         raise ValueError(f"Unsupported mode: {mode}")
     if permission_mode not in {"read_only", "ask", "full"}:
@@ -156,7 +167,7 @@ def create(goal, require_plan_approval=False, access_level="public", mode="task"
                                                   access_level, mode, workspace_id, model_name, permission_mode))
     store.run("INSERT INTO messages(id,task_id,role,body) VALUES(?,?,'user',?)",
               (store.new_id(), task_id, goal))
-    emit(task_id, "task_created", goal=goal)
+    emit(task_id, "task_created", goal=goal, origin=origin)
     launch(task_id)
     return task_id
 
@@ -243,6 +254,15 @@ def _compact_for_turn(task_id, item):
 
 
 def _work(task_id):
+    """Bind retrieval traces to this task for the whole turn, then run the workflow."""
+    trace_token = trace.install_task(task_id)
+    try:
+        _work_inner(task_id)
+    finally:
+        trace.reset_task(trace_token)
+
+
+def _work_inner(task_id):
     try:
         store.run("UPDATE tasks SET status='running' WHERE id=?", (task_id,))
         token = cancellation.CancellationToken()
@@ -330,6 +350,14 @@ def _work(task_id):
             emit(task_id, "step_completed", index=i, step=step)
         unique = list({h["id"]: h for h in evidence}.values())
         context = "\n".join(f'《{_hit_context(h)}》 [{h["document"]}, {h["location"]}] {h["body"]}' for h in unique)
+        # Deterministic cross-document conflict detection BEFORE generation: a
+        # Writer prompt alone tends to silently resolve contradictory numbers,
+        # dates or versions. Emit it as an event and hand it to the Writer.
+        conflicts_found = conflicts.detect(unique)
+        if conflicts_found:
+            emit(task_id, "evidence_conflicts", count=len(conflicts_found),
+                 conflicts=conflicts_found[:6])
+        conflict_hint = conflicts.format_for_prompt(conflicts_found)
         if store.one("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,))["cancel_requested"]:
             store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
             emit(task_id, "paused", after_step=len(plan))
@@ -344,7 +372,8 @@ def _work(task_id):
                                  "2. 不得编造引用；若某个说法没有证据支撑，明确写「（未在资料中找到依据）」。\n"
                                  "3. 若多条证据对同一问题结论矛盾，并列呈现并明确指出冲突"
                                  "（如「注：A 文档说…，B 文档说…」），不要擅自选一个。\n"
-                                 f'Conversation:\n{history}\nGoal: {item["goal"]}\nPlan: {plan}\nEvidence:\n{context}')
+                                 f'Conversation:\n{history}\nGoal: {item["goal"]}\nPlan: {plan}\n'
+                                 f'{conflict_hint}\nEvidence:\n{context}')
             else:
                 # No evidence found: ask the writer to reply naturally while
                 # honestly reporting the miss, instead of fabricating an answer
@@ -439,6 +468,23 @@ def _work(task_id):
             emit(task_id, "citation_rejected", invalid=invalid_refs,
                  missing=bool(valid_refs and not cited_refs))
             result = source_excerpts(unique + more)
+        # Sentence-level claim verification: the gate above only proves that a
+        # [file, location] label points at a real chunk. This additionally
+        # checks whether the sentence carrying the label is supported by that
+        # chunk's text ("decorative citation" / "wrong number with a real
+        # citation"). Default is observational so the existing gate stays the
+        # sole judge; AGENTFLOW_CLAIM_VERIFY_STRICT=1 downgrades unsupported
+        # answers to raw excerpts as an opt-in hard gate.
+        claim_report = citations.verify(result, unique + more)
+        emit(task_id, "claim_verification", mode=claim_report["mode"],
+             checked=claim_report["checked"], supported=claim_report["supported"],
+             supported_ratio=claim_report["supported_ratio"],
+             unsupported=[{"claim": r["claim"], "score": r["score"]}
+                          for r in claim_report["unsupported"][:6]])
+        if (os.getenv("AGENTFLOW_CLAIM_VERIFY_STRICT") == "1"
+                and claim_report["checked"] and claim_report["unsupported"]):
+            emit(task_id, "claim_rejected", count=len(claim_report["unsupported"]))
+            result = source_excerpts(unique + more)
         if store.one("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,))["cancel_requested"]:
             store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
             emit(task_id, "paused", after_step=len(plan))
@@ -475,6 +521,15 @@ def _work(task_id):
 
 
 def _agent_turn(task_id, item):
+    """Bind retrieval traces to this task for the whole agent turn."""
+    trace_token = trace.install_task(task_id)
+    try:
+        _agent_turn_inner(task_id, item)
+    finally:
+        trace.reset_task(trace_token)
+
+
+def _agent_turn_inner(task_id, item):
     """Run the Python Harness loop while retaining AgentFlow's task log."""
     if store.one("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,))["cancel_requested"]:
         store.run("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))

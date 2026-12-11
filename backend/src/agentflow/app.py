@@ -2,13 +2,14 @@ import asyncio
 import io
 import json
 import os
+import re
 import threading
 import uuid
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -286,7 +287,8 @@ def documents(folder_id: str | None = None, limit: int = 200, offset: int = 0):
         where += " AND folder_id = ?"
         count_args.append(folder_id)
     rows = store.rows(
-        f"SELECT id,folder_id,name,access_level,created_at,version,updated_at FROM documents {where} "
+        f"SELECT id,folder_id,name,access_level,created_at,version,updated_at,"
+        f"owner,pdf_type,stable_key,superseded FROM documents {where} "
         "ORDER BY COALESCE(updated_at, created_at) DESC LIMIT ? OFFSET ?",
         (*count_args, limit, offset))
     total = store.one(
@@ -302,7 +304,9 @@ def get_document(doc_id: str):
         raise HTTPException(404)
     sections = store.rows(
         "SELECT id,level,title,path FROM sections WHERE document_id=? ORDER BY level,rowid", (doc_id,))
-    return {"document": item, "sections": sections}
+    return {"document": item, "sections": sections,
+            "elements": store.list_document_elements(doc_id),
+            "current_id": store.resolve_document_id(doc_id)}
 
 
 _ORIGINAL_MIME = {".pdf": "application/pdf", ".md": "text/markdown",
@@ -323,24 +327,37 @@ def get_document_original(doc_id: str):
                         filename=item["name"], content_disposition_type="inline")
 
 
+@app.get("/api/images/{digest}")
+def get_document_image(digest: str):
+    """Serve a content-addressed figure PNG referenced from parsed Markdown."""
+    if not re.fullmatch(r"[0-9a-f]{24}", digest):
+        raise HTTPException(400, "Invalid image id")
+    path = knowledge.images_dir() / f"{digest}.png"
+    if not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, media_type="image/png")
+
+
 @app.get("/api/documents/{doc_id}/chunk")
 def get_chunk_by_location(doc_id: str, location: str):
-    chunk = store.one("SELECT body, location FROM chunks WHERE document_id=? AND location=?",
-                      (doc_id, location))
+    # Historical citations may point at a superseded document version or a
+    # chunk location that moved. Resolve through the stable-key/alias map so
+    # old links, favourites and eval cases keep opening the current evidence.
+    chunk, resolution = store.resolve_chunk(doc_id, location)
     if not chunk:
         raise HTTPException(404)
-    return chunk
+    return {**chunk, "resolution": resolution}
 
 
 @app.post("/api/documents")
 async def upload(file: UploadFile = File(...), folder_id: str | None = Form(None),
-                 access_level: str = Form("public")):
+                 access_level: str = Form("public"), owner: str = Form("")):
     _check_level(access_level)
     name = file.filename or ""
     content = await file.read()
     import_id = store.create_import(name)
     threading.Thread(target=_run_import,
-                     args=(import_id, folder_id or None, name, content, access_level),
+                     args=(import_id, folder_id or None, name, content, access_level, owner),
                      daemon=True).start()
     return {"import_id": import_id, "status": "pending"}
 
@@ -348,7 +365,7 @@ async def upload(file: UploadFile = File(...), folder_id: str | None = Form(None
 @app.post("/api/documents/batch")
 async def upload_batch(files: list[UploadFile] = File(...),
                        folder_id: str | None = Form(None),
-                       access_level: str = Form("public")):
+                       access_level: str = Form("public"), owner: str = Form("")):
     _check_level(access_level)
     imports = []
     for file in files:
@@ -356,7 +373,7 @@ async def upload_batch(files: list[UploadFile] = File(...),
         content = await file.read()
         import_id = store.create_import(name)
         threading.Thread(target=_run_import,
-                         args=(import_id, folder_id or None, name, content, access_level),
+                         args=(import_id, folder_id or None, name, content, access_level, owner),
                          daemon=True).start()
         imports.append({"import_id": import_id, "name": name})
     return {"imports": imports}
@@ -367,12 +384,18 @@ def document_imports(limit: int = 50):
     return {"imports": store.list_imports(limit)}
 
 
-def _run_import(import_id: str, folder_id, name: str, content: bytes, access_level: str) -> None:
+def _run_import(import_id: str, folder_id, name: str, content: bytes,
+                access_level: str, owner: str = "") -> None:
+    def on_progress(stage: str) -> None:
+        store.set_import_progress(import_id, stage)
+
     try:
-        doc_id = knowledge.add_document(folder_id, name, content, access_level)
+        doc_id = knowledge.add_document(folder_id, name, content, access_level,
+                                        on_progress=on_progress, owner=owner)
     except Exception as exc:  # noqa: BLE001  surface the failure on the import job
         store.set_import_status(import_id, "failed", error=str(exc))
         return
+    store.set_import_progress(import_id, "完成")
     store.set_import_status(import_id, "done", document_id=doc_id)
 
 
@@ -390,6 +413,8 @@ def update_document(doc_id: str, data: dict):
         level = str(data["access_level"])
         _check_level(level)
         store.run("UPDATE documents SET access_level=? WHERE id=?", (level, doc_id))
+    if "owner" in data:
+        store.run("UPDATE documents SET owner=? WHERE id=?", (str(data["owner"] or ""), doc_id))
     return {"ok": True}
 
 
@@ -709,6 +734,35 @@ def set_credential(name: str, data: dict):
     if "value" not in data or not isinstance(data["value"], str):
         raise HTTPException(422, "string value is required")
     return store.credential_set(name, data["value"])
+
+
+@app.get("/api/events/stream")
+async def global_stream(request: Request, after: int = -1):
+    """桌面端全局事件流：让前端感知外部进程（飞书 bot / 定时任务）新建的对话。
+
+    首次连接（after<0）从当前最大 event id 起，只推之后的新事件，避免回放历史；
+    浏览器 EventSource 重连会带 Last-Event-ID，用它续接游标。
+    """
+    async def generate():
+        if after >= 0:
+            cursor = after
+        else:
+            last = request.headers.get("last-event-id")
+            if last and last.isdigit():
+                cursor = int(last)
+            else:
+                row = store.one("SELECT COALESCE(MAX(id),0) AS m FROM events")
+                cursor = int(row["m"]) if row else 0
+        while True:
+            if await request.is_disconnected():
+                break
+            batch = store.rows("SELECT id,task_id,kind,payload,created_at FROM events "
+                               "WHERE id>? AND kind='task_created' ORDER BY id", (cursor,))
+            for item in batch:
+                cursor = item["id"]
+                yield f'id: {cursor}\nevent: update\ndata: {json.dumps(item, ensure_ascii=False)}\n\n'
+            await asyncio.sleep(0.5)
+    return StreamingResponse(generate(), media_type="text/event-stream")
 
 
 @app.get("/api/tasks/{task_id}/stream")

@@ -8,7 +8,8 @@ Implements the four document-access tools from the VikingRAG paper:
 
 Every semantic hit carries a URI (section id or chunk id), so an agent can jump
 from a semantic match into its enclosing directory and navigate from there —
-structures stay external to the prompt and are exposed on demand.
+structures stay external to the prompt and are exposed on demand. Each stage
+reports a structured trace record when a task sink is installed.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from __future__ import annotations
 import numpy as np
 
 from agentflow.persistence import store
-from agentflow.retrieval import knowledge, vector
+from agentflow.retrieval import knowledge, trace, vector
 
 
 def search(query: str, clearance: str = "public", limit: int = 5) -> dict:
@@ -24,6 +25,8 @@ def search(query: str, clearance: str = "public", limit: int = 5) -> dict:
     chunks = knowledge.search(query, limit=limit, clearance=clearance)
     abstracts = _search_abstracts(query, clearance, limit)
     pages = knowledge.search_pages(query, clearance, limit)
+    trace.emit("viking.search", query=query, chunks=len(chunks),
+               abstracts=len(abstracts), pages=len(pages))
     return {"chunks": chunks, "abstracts": abstracts, "pages": pages}
 
 
@@ -52,7 +55,7 @@ def _search_abstracts(query: str, clearance: str, limit: int) -> list[dict]:
         r = by_id[section_id]
         out.append({"uri": section_id, "type": "section", "level": r["level"],
                     "title": r["title"], "document": r["document"], "document_id": r["document_id"],
-                    "abstract": r["abstract"], "path": r["path"], "rank": score})
+                    "abstract": r["abstract"], "path": r["path"], "rank": float(score)})
     return out
 
 
@@ -69,6 +72,7 @@ def list_children(uri: str | None, document_id: str | None) -> list[dict]:
         n = store.one("SELECT COUNT(*) AS n FROM chunks WHERE section_id=?", (r["id"],))["n"]
         out.append({"uri": r["id"], "title": r["title"], "level": r["level"],
                     "abstract": r["abstract"], "path": r["path"], "chunk_count": n})
+    trace.emit("viking.list", uri=uri or "", document_id=document_id or "", count=len(out))
     return out
 
 
@@ -91,7 +95,9 @@ def grep(uri: str, query: str, clearance: str = "public", limit: int = 10) -> li
             WHERE chunk_search_zh MATCH ? AND c.section_id IN ({ids}) AND d.access_level IN ({marks}) AND d.superseded=0
             ORDER BY rank LIMIT ?""",
         (expression, *[d["id"] for d in desc], *allowed, limit))
-    return [dict(r) for r in rows]
+    result = [dict(r) for r in rows]
+    trace.emit("viking.grep", uri=uri, query=query, hits=len(result))
+    return result
 
 
 def read(uri: str, limit: int = 50) -> dict | None:
@@ -100,13 +106,17 @@ def read(uri: str, limit: int = 50) -> dict | None:
     if section:
         chunks = store.rows("SELECT id,body,heading,location FROM chunks WHERE section_id=? ORDER BY start LIMIT ?",
                             (uri, limit))
-        return {"type": "section", "uri": uri, "title": section["title"], "level": section["level"],
-                "path": section["path"], "abstract": section["abstract"], "chunks": [dict(c) for c in chunks]}
+        obj = {"type": "section", "uri": uri, "title": section["title"], "level": section["level"],
+               "path": section["path"], "abstract": section["abstract"], "chunks": [dict(c) for c in chunks]}
+        trace.emit("viking.read", uri=uri, type="section", chunks=len(chunks))
+        return obj
     chunk = store.one("SELECT * FROM chunks WHERE id=?", (uri,))
     if chunk:
-        return {"type": "chunk", "uri": uri, "body": chunk["body"], "heading": chunk["heading"],
-                "heading_path": chunk["heading_path"], "document_id": chunk["document_id"],
-                "section_id": chunk["section_id"]}
+        obj = {"type": "chunk", "uri": uri, "body": chunk["body"], "heading": chunk["heading"],
+               "heading_path": chunk["heading_path"], "document_id": chunk["document_id"],
+               "section_id": chunk["section_id"]}
+        trace.emit("viking.read", uri=uri, type="chunk", chunks=1)
+        return obj
     return None
 
 
@@ -150,8 +160,10 @@ def retrieve(query: str, clearance: str = "public", limit: int = 5, max_rounds: 
             add(a["uri"], a["abstract"] or "", a["title"], a["rank"],
                 a["document_id"], a["document"])
 
-    for _ in range(max_rounds):
+    for round_index in range(max_rounds):
         verdict = agentic.assess_sufficiency(query, list(evidence.values()))
+        trace.emit("viking.round", round=round_index, sufficient=verdict["sufficient"],
+                   gaps=verdict["gaps"], evidence=len(evidence))
         if verdict["sufficient"] or not verdict["gaps"]:
             break
         sections = _section_uris(list(evidence.values()))
@@ -224,6 +236,8 @@ def retrieve_adaptive(query: str, clearance: str = "public", limit: int = 5, max
                              "heading": obj.get("heading") or obj.get("title"), "rank": 1.0,
                              "document_id": obj.get("document_id") or ""}
     verdict = agentic.assess_sufficiency(query, list(evidence.values()))
+    trace.emit("viking.adaptive", sufficient=verdict["sufficient"],
+               gaps=verdict["gaps"], evidence=len(evidence), escalated=not verdict["sufficient"])
     if verdict["sufficient"]:
         return sorted(evidence.values(), key=lambda h: -(h.get("rank") or 0.0))[:limit]
     full = retrieve(query, clearance, limit, max_rounds)
